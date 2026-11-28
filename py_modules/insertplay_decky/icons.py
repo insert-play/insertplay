@@ -9,6 +9,7 @@ card becomes a new path, without running into what Steam cached for an old path.
 import glob
 import hashlib
 import os
+import re
 import shutil
 import struct
 import time
@@ -16,6 +17,7 @@ import time
 # steamid64 = this value + account id (the folder in userdata/)
 STEAMID64_BASE = 76561197960265728
 HASH_CHARS = 12
+PLUGIN_GUID_RE = re.compile(r"--guid ([0-9a-fA-F-]{36})$")
 
 
 def account_id(steamid: str) -> int:
@@ -156,3 +158,38 @@ def prune(icons_dir: str, keep: set) -> list:
         except OSError:
             pass
     return removed
+
+
+def plugin_shortcuts(path: str) -> dict:
+    """InsertPlay guid → shortcuts in one account's binary ``shortcuts.vdf``.
+
+    A damaged VDF raises instead of looking empty: treating the account as new would create
+    more shortcuts. Values preserve VDF order, which makes the first surviving shortcut the
+    deterministic fallback for accounts whose old registry entry is not recoverable.
+    """
+    with open(path, "rb") as f:
+        root, _ = _read_map(f.read(), 0)
+    grouped = {}
+    for entry in (root.get("shortcuts") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        match = PLUGIN_GUID_RE.search(str(entry.get("launchoptions") or "").strip())
+        if not match or "appid" not in entry:
+            continue
+        guid = match.group(1).lower()
+        appid = (entry["appid"] & 0xFFFFFFFF) | 0x80000000
+        grouped.setdefault(guid, []).append(
+            {"appid": appid, "appName": str(entry.get("appname") or "")}
+        )
+    return grouped
+
+
+def duplicate_shortcuts(path: str, keep: dict) -> list:
+    """Appids to remove, retaining the registry appid (or the first VDF shortcut)."""
+    duplicates = []
+    for guid, shortcuts in plugin_shortcuts(path).items():
+        wanted = keep.get(guid, {}).get("appid")
+        canonical = next((item for item in shortcuts if item["appid"] == wanted), None)
+        canonical = canonical or shortcuts[0]
+        duplicates.extend(item["appid"] for item in shortcuts if item["appid"] != canonical["appid"])
+    return duplicates

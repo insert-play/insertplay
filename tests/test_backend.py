@@ -233,11 +233,25 @@ def test_load_card_accepts_pascal_case_keys(tmp_path):
 
 def test_registry_round_trip_and_merge(tmp_path):
     reg = Registry(str(tmp_path / "s" / "registry.json"))
-    reg.put("g", {"appid": 1, "appName": "A"})
-    reg.put("g", {"artworkApplied": True})
-    assert reg.get("g")["appid"] == 1 and reg.get("g")["artworkApplied"] is True
-    reg.forget("g")
-    assert reg.all() == {}
+    reg.seed("one", {})
+    reg.put("one", "g", {"appid": 1, "appName": "A"})
+    reg.put("one", "g", {"artworkApplied": True})
+    reg.put("two", "g", {"appid": 2, "appName": "A"})
+    assert reg.all("one")["g"]["appid"] == 1 and reg.all("one")["g"]["artworkApplied"] is True
+    assert reg.all("two")["g"]["appid"] == 2
+    reg.forget("one", "g")
+    assert reg.all("one") == {}
+    assert reg.all("two")["g"]["appid"] == 2
+
+
+def test_registry_migration_starts_with_one_account(tmp_path):
+    path = tmp_path / "registry.json"
+    path.write_text('{"g": {"appid": 7, "appName": "A"}}', encoding="utf-8")
+    reg = Registry(str(path))
+    assert reg.legacy()["g"]["appid"] == 7
+    reg.seed("108436075", reg.legacy())
+    assert reg.all("108436075")["g"]["appid"] == 7
+    assert reg.all("385089570") == {}
 
 
 SAVES = {"savesSync": False, "savesBackup": True}

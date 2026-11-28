@@ -18,10 +18,12 @@ def vdf(entries):
         return b"\x01" + key.encode() + b"\x00" + value.encode() + b"\x00"
 
     out = b"\x00shortcuts\x00"
-    for index, (appid, icon) in enumerate(entries):
+    for index, entry in enumerate(entries):
+        appid, icon = entry[:2]
+        launch = entry[2] if len(entry) > 2 else ""
         out += b"\x00" + str(index).encode() + b"\x00"
         out += b"\x02appid\x00" + struct.pack("<i", struct.unpack("<i", struct.pack("<I", appid))[0])
-        out += string("AppName", f"app {index}") + string("icon", icon)
+        out += string("AppName", f"app {index}") + string("icon", icon) + string("LaunchOptions", launch)
         out += b"\x00tags\x00\x08"
         out += b"\x07LastPlayTime\x00" + struct.pack("<Q", 0)
         out += b"\x08"
@@ -151,3 +153,13 @@ def test_prune_keeps_only_paths_in_use(tmp_path):
 
 def test_prune_without_folder_is_noop(tmp_path):
     assert icons.prune(str(tmp_path / "missing"), set()) == []
+
+
+def test_plugin_shortcuts_and_duplicates_are_grouped_by_guid(tmp_path):
+    path = tmp_path / "shortcuts.vdf"
+    options = f"/run/media/card/insertplay-start.sh --guid {GUID}"
+    path.write_bytes(vdf([(2483608115, "", options), (4175769179, "", options), (3000000000, "", "--guid other")]))
+    grouped = icons.plugin_shortcuts(str(path))
+    assert [item["appid"] for item in grouped[GUID]] == [2483608115, 4175769179]
+    keep = {GUID: {"appid": 4175769179}}
+    assert icons.duplicate_shortcuts(str(path), keep) == [2483608115]

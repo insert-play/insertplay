@@ -1,4 +1,4 @@
-"""Plugin local persistence: guid → shortcut registry, settings and event log."""
+"""Plugin local persistence: per-Steam-account guid → shortcut registry, settings and event log."""
 import json
 import os
 import tempfile
@@ -29,30 +29,79 @@ def _save(path: str, data) -> None:
 
 
 class Registry:
-    """`guid → {appid, appName, artworkApplied}`. The appid comes from Steam
-    (AddShortcut) and can't be computed in advance, so it has to be stored."""
+    """A guid → shortcut map for each Steam account on this device.
+
+    Steam shortcuts are per account, so a single device-wide guid → appid map overwrites the
+    mapping of the previous account (issue #8). Version 2 namespaces those mappings by the
+    numeric account-id folder in Steam's ``userdata`` directory. The old flat document is
+    deliberately accepted as the first account encountered during migration.
+    """
+
+    VERSION = 2
 
     def __init__(self, path: str):
         self.path = path
 
-    def all(self) -> dict:
+    def _data(self) -> dict:
         data = _load(self.path, {})
         return data if isinstance(data, dict) else {}
 
-    def get(self, guid: str):
-        return self.all().get(guid)
+    def legacy(self) -> dict:
+        data = self._data()
+        if data.get("version") != self.VERSION:
+            return {guid: record for guid, record in data.items() if isinstance(record, dict)}
+        return {}
 
-    def put(self, guid: str, record: dict) -> dict:
-        data = self.all()
-        merged = {**data.get(guid, {}), **record, "updatedAt": time.time()}
-        data[guid] = merged
+    def has_account(self, account: str) -> bool:
+        data = self._data()
+        accounts = data.get("accounts") if data.get("version") == self.VERSION else {}
+        return isinstance(accounts, dict) and account in accounts
+
+    def template(self) -> dict:
+        """Per-guid metadata to carry when adopting shortcuts in another account."""
+        data = self._data()
+        if data.get("version") != self.VERSION:
+            return self.legacy()
+        accounts = data.get("accounts")
+        if not isinstance(accounts, dict):
+            return {}
+        template = {}
+        for records in accounts.values():
+            if isinstance(records, dict):
+                template.update(records)
+        return template
+
+    def all(self, account: str) -> dict:
+        data = self._data()
+        if data.get("version") != self.VERSION:
+            # Returned only after `seed`; callers must not persist this flat shape by chance.
+            return {}
+        accounts = data.get("accounts")
+        records = accounts.get(account) if isinstance(accounts, dict) else None
+        return records if isinstance(records, dict) else {}
+
+    def seed(self, account: str, records: dict) -> dict:
+        """Creates or updates one account, converting a legacy registry only once."""
+        old = self._data()
+        if old.get("version") == self.VERSION:
+            accounts = old.get("accounts")
+            accounts = dict(accounts) if isinstance(accounts, dict) else {}
+        else:
+            accounts = {}
+        accounts[account] = records
+        data = {"version": self.VERSION, "accounts": accounts}
         _save(self.path, data)
-        return merged
+        return records
 
-    def forget(self, guid: str) -> None:
-        data = self.all()
+    def put(self, account: str, guid: str, record: dict) -> dict:
+        data = self.all(account)
+        merged = {**data.get(guid, {}), **record, "updatedAt": time.time()}
+        return self.seed(account, {**data, guid: merged})[guid]
+
+    def forget(self, account: str, guid: str) -> None:
+        data = self.all(account)
         if data.pop(guid, None) is not None:
-            _save(self.path, data)
+            self.seed(account, data)
 
 
 # savesSync / savesBackup: save sync through the remote library (#63), global for now (#68).

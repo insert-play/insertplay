@@ -54,7 +54,11 @@ def test_unknown_state_is_none_not_empty(main, monkeypatch):
 
     async def scenario():
         plugin = main.Plugin()  # _main never runs
-        return await plugin.current_cards(), await plugin.registry_all(), await plugin.registry_put("g", {})
+        return (
+            await plugin.current_cards(),
+            await plugin.registry_all("76561198068701803"),
+            await plugin.registry_put("76561198068701803", "g", {}),
+        )
 
     assert asyncio.run(scenario()) == (None, None, None)
 
@@ -63,12 +67,64 @@ def test_registry_round_trip_after_ready(main):
     async def scenario():
         plugin = main.Plugin()
         await plugin._main()
-        await plugin.registry_put("g", {"appid": 7})
-        result = await plugin.registry_all()
+        steamid = "76561198068701803"
+        await plugin.registry_put(steamid, "g", {"appid": 7})
+        result = await plugin.registry_all(steamid)
         await plugin._unload()
         return result
 
     assert asyncio.run(scenario())["g"]["appid"] == 7
+
+
+def test_account_registry_migrates_legacy_appid_from_the_own_vdf(main, tmp_path, monkeypatch):
+    guid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    registry_path = tmp_path / "settings" / "registry.json"
+    registry_path.parent.mkdir(parents=True)
+    registry_path.write_text(
+        json.dumps({guid: {"appid": 3000000001, "appName": "Game", "raGameId": 42}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        main.icons,
+        "plugin_shortcuts",
+        lambda path: {guid: [{"appid": 3000000000, "appName": "Game"}, {"appid": 3000000001, "appName": "Game"}]},
+    )
+
+    async def scenario():
+        plugin = main.Plugin()
+        await plugin._main()
+        records = await plugin.registry_all("76561198068701803")
+        stored = json.loads(registry_path.read_text(encoding="utf-8"))
+        await plugin._unload()
+        return records, stored
+
+    records, stored = asyncio.run(scenario())
+    assert records[guid] == {"appid": 3000000001, "appName": "Game", "raGameId": 42}
+    assert stored["version"] == 2
+    assert stored["accounts"]["108436075"][guid] == records[guid]
+
+
+def test_account_registry_adopts_own_shortcut_without_reusing_other_account_appid(main, monkeypatch):
+    guid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    monkeypatch.setattr(
+        main.icons,
+        "plugin_shortcuts",
+        lambda path: {guid: [{"appid": 3000000010, "appName": "Game"}]},
+    )
+
+    async def scenario():
+        plugin = main.Plugin()
+        await plugin._main()
+        plugin.registry.seed("108436075", {guid: {"appid": 3000000001, "appName": "Game", "raGameId": 42}})
+        records = await plugin.registry_all("76561198345355298")
+        all_accounts = plugin.registry._data()["accounts"]
+        await plugin._unload()
+        return records, all_accounts
+
+    records, accounts = asyncio.run(scenario())
+    assert records[guid] == {"appid": 3000000010, "appName": "Game", "raGameId": 42}
+    assert accounts["108436075"][guid]["appid"] == 3000000001
+    assert accounts["385089570"][guid]["appid"] == 3000000010
 
 
 def _plugin_dir(root, version):

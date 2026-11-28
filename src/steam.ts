@@ -81,6 +81,11 @@ export async function addShortcut(spec: ShortcutSpec): Promise<number> {
   return appid;
 }
 
+/** Deletes a shortcut from the active Steam account. The caller must own the appid. */
+export function removeShortcut(appid: number): void {
+  method(client()?.Apps, "RemoveShortcut", "SteamClient.Apps.RemoveShortcut")(appid);
+}
+
 /** Reapplies name, exe, folder and options. The card's mount point changes between
  *  devices and labels, and the shortcut stores a fixed path. */
 export function updateShortcut(appid: number, spec: ShortcutSpec): void {
@@ -142,6 +147,19 @@ export function setShortcutIcon(appid: number, path: string): void {
 export function currentSteamId(): string | null {
   const id = (globalThis as any).App?.m_CurrentUser?.strSteamID;
   return typeof id === "string" && /^\d+$/.test(id) ? id : null;
+}
+
+/** Reconciles again after Steam finishes changing accounts. Polling here is intentional:
+ * Steam exposes account state globally but no stable login/logout callback was found. */
+export function onSteamAccountChanged(callback: (steamid: string) => void): () => void {
+  let previous = currentSteamId();
+  const timer = setInterval(() => {
+    const next = currentSteamId();
+    if (!next || next === previous) return;
+    previous = next;
+    callback(next);
+  }, 1000);
+  return () => clearInterval(timer);
 }
 
 export interface SteamLibrary {
