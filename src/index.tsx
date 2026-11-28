@@ -4,6 +4,7 @@ import { FaSdCard } from "react-icons/fa";
 import { Card, logAdd } from "./backend";
 import { installAchievements, stopAchievements } from "./achievements";
 import {
+  clearAchievements,
   onGameClosed,
   onGameStarted,
   onInserted,
@@ -21,7 +22,7 @@ import { addSettingsRoute, removeSettingsRoute } from "./panel/route";
 import { Panel } from "./panel/summary";
 import { installRemoteSteam, stopRemoteSteam } from "./remote-steam";
 import { notifyNewerPackage } from "./selfupdate";
-import { onAppLifetime, onInstallFoldersChanged } from "./steam";
+import { onAppLifetime, onInstallFoldersChanged, onSteamAccountChanged } from "./steam";
 import { showBadges, stopBadges } from "./steam-badges";
 
 const PORTABLE_TICK_MS = 30_000;
@@ -36,6 +37,11 @@ export default definePlugin(() => {
   // A card with a Steam library and no InsertPlay manifest raises no backend event:
   // Steam is what notifies, for the badge and for the notification (issue #10).
   const stopFolders = onInstallFoldersChanged(() => void onSteamLibrariesChanged());
+  const stopAccount = onSteamAccountChanged(() => {
+    clearAchievements();
+    void reconcile();
+    void refreshLibrary(true);
+  });
   // The library window may not exist when the plugin loads (game running, Steam
   // starting). Entering the library is the trigger to attach the badges to it.
   // Also puts the plugin's shortcuts in the "Todos os jogos" and "Instalados" tabs (#52):
@@ -78,6 +84,7 @@ export default definePlugin(() => {
       removeEventListener("card_removed", removed);
       removeEventListener("ra_refused", raRefused);
       stopFolders();
+      stopAccount();
       clearInterval(portableTimer);
       routerHook.removePatch("/library", libraryPatch);
       stopLibraryTabs();

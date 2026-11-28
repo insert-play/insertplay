@@ -77,10 +77,12 @@ export const shortcutIcon = callable<[steamid: string, appid: number, guid: stri
   "shortcut_icon",
 );
 /** `null` = backend failure; never treat it as an empty registry (it would create duplicates). */
-export const registryAll = callable<[], Record<string, RegistryRecord> | null>("registry_all");
-export const registryPut = callable<[guid: string, record: Partial<RegistryRecord>], RegistryRecord | null>(
-  "registry_put",
-);
+export const registryAll = callable<[steamid: string], Record<string, RegistryRecord> | null>("registry_all");
+export const registryDuplicates = callable<[steamid: string], number[]>("registry_duplicates");
+export const registryPut = callable<
+  [steamid: string, guid: string, record: Partial<RegistryRecord>],
+  RegistryRecord | null
+>("registry_put");
 export interface LibraryCard {
   mount: string;
   label: string;

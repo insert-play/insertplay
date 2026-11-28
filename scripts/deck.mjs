@@ -47,7 +47,7 @@ const DEPLOY = "/etc/insertplay-dev/deploy-plugin.sh";
 
 const MUTATING = new Set(["deploy", "remove", "restart", "stage-card", "setup-access", "suspend"]);
 
-/** Config of a device: `{ name, host, user, role }`. Accepts the old format
+/** Config of a device: `{ name, host, user, role, wifi? }`. Accepts the old format
  *  (`{ host, user }` at the root), treated as the "deck" device. */
 export function loadConfig(device = process.env.INSERTPLAY_DEVICE) {
   if (!existsSync(CONFIG_PATH)) {
@@ -55,7 +55,7 @@ export function loadConfig(device = process.env.INSERTPLAY_DEVICE) {
   }
   const raw = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
   // old format: also carries the `mac`/`sleep` that saveFacts writes at the root (PR #42 review)
-  const devices = raw.devices ?? { deck: { host: raw.host, user: raw.user, role: "dev", mac: raw.mac, sleep: raw.sleep } };
+  const devices = raw.devices ?? { deck: { host: raw.host, user: raw.user, role: "dev", mac: raw.mac, sleep: raw.sleep, wifi: raw.wifi } };
   const name = device ?? raw.default ?? Object.keys(devices)[0];
   const cfg = devices[name];
   if (!cfg) throw new Error(`device "${name}" does not exist in ${CONFIG_PATH} (available: ${Object.keys(devices).join(", ")})`);
@@ -128,9 +128,19 @@ import glob, json, os, re, struct
 home = os.path.expanduser("~")
 PLUGIN_OPTS = re.compile(r"--guid [0-9a-f-]{36}$")
 try:
-    owned = {r.get("appid") for r in json.load(open(home + "/homebrew/settings/InsertPlay/registry.json")).values()}
+    registry = json.load(open(home + "/homebrew/settings/InsertPlay/registry.json"))
+    if registry.get("version") == 2 and isinstance(registry.get("accounts"), dict):
+        owned_by_account = {
+            account: {r.get("appid") for r in records.values() if isinstance(r, dict)}
+            for account, records in registry["accounts"].items() if isinstance(records, dict)
+        }
+        legacy_owned = set()
+    else:
+        owned_by_account = {}
+        legacy_owned = {r.get("appid") for r in registry.values() if isinstance(r, dict)}
 except (OSError, ValueError):
-    owned = set()
+    owned_by_account = {}
+    legacy_owned = set()
 def parse(buf):
     i = buf.index(b"\0", 1) + 1
     def cstr():
@@ -151,6 +161,7 @@ def parse(buf):
 orphans = []
 for path in sorted(glob.glob(home + "/.local/share/Steam/userdata/*/config/shortcuts.vdf")):
     uid = path.split("/")[-3]
+    owned = owned_by_account.get(uid, legacy_owned)
     try:
         shortcuts = parse(open(path, "rb").read()).values()
     except Exception:
@@ -306,17 +317,18 @@ function arpLookup(mac) {
 
 /** Why the device does not answer: asleep or another IP. */
 async function unreachableHint(cfg) {
-  if (!cfg.mac) return "asleep or the IP changed; run check once while awake to save the MAC and tell them apart";
+  const network = cfg.wifi ? `expected device Wi-Fi SSID is "${cfg.wifi}"; verify this PC is on that network; ` : "";
+  if (!cfg.mac) return `${network}asleep or the IP changed; run check once while awake to save the MAC and tell them apart`;
   let ip = cfg.host;
   try {
     ip = await hostIp(cfg.host);
   } catch {
-    return `could not resolve ${cfg.host}`;
+    return `${network}could not resolve ${cfg.host}`;
   }
   const other = arpLookup(cfg.mac).filter((a) => a !== ip);
-  if (other.length) return `the MAC ${cfg.mac} is now at ${other.join(", ")}: the IP changed, update ${CONFIG_PATH}`;
-  if (cfg.sleep === "deep") return `no answer: it may be asleep; ${DEEP_SLEEP}`;
-  return `no answer: it may be asleep, run "node scripts/deck.mjs wake ${deviceFlag(cfg)}"`;
+  if (other.length) return `${network}the MAC ${cfg.mac} is now at ${other.join(", ")}: the IP changed, update ${CONFIG_PATH}`;
+  if (cfg.sleep === "deep") return `${network}no answer: it may be asleep; ${DEEP_SLEEP}`;
+  return `${network}no answer: it may be asleep, run "node scripts/deck.mjs wake ${deviceFlag(cfg)}"`;
 }
 
 async function check(cfg) {

@@ -394,17 +394,68 @@ class Plugin:
         return await asyncio.to_thread(plugin_package.card_status, card_mount, decky.DECKY_PLUGIN_VERSION)
 
     # None, not {}: a registry "empty" because of a failure would make the frontend create duplicate shortcuts
-    @guarded(lambda: None)
-    async def registry_all(self) -> dict:
-        return self.registry.all()
+    async def _account_registry(self, steamid: str) -> tuple:
+        account = str(icons.account_id(steamid))
+        path = icons.shortcuts_vdf(_steam_root(), steamid)
+        try:
+            discovered = icons.plugin_shortcuts(path)
+        except FileNotFoundError:
+            discovered = {}
+        records = self.registry.all(account)
+        template = self.registry.template()
+
+        # Migrate the old device-wide map to the account that owns its appids. A registry entry
+        # for an appid found in the VDF is trustworthy; other accounts adopt one of their own
+        # shortcuts with the same metadata but never reuse another account's appid.
+        seed = dict(records)
+        legacy = self.registry.legacy()
+        for guid, shortcuts in discovered.items():
+            base = legacy.get(guid) or template.get(guid)
+            preferred = base.get("appid") if isinstance(base, dict) else None
+            canonical = next((item for item in shortcuts if item["appid"] == preferred), None)
+            canonical = canonical or shortcuts[0]
+            current = seed.get(guid)
+            if not isinstance(current, dict) or current.get("appid") not in {item["appid"] for item in shortcuts}:
+                seed[guid] = {**(base or {}), **canonical}
+
+        # Preserve a legacy map even when Steam has not flushed a brand-new shortcut to the
+        # VDF yet. On version 2, entries that truly disappeared are left for the frontend's
+        # existing shortcutExists check to replace.
+        if not self.registry.has_account(account):
+            if legacy and not discovered:
+                seed.update(legacy)
+            self.registry.seed(account, seed)
+        elif seed != records:
+            self.registry.seed(account, seed)
+        return account, seed
 
     @guarded(lambda: None)
-    async def registry_put(self, guid: str, record: dict) -> dict:
-        return self.registry.put(guid, record)
+    async def registry_all(self, steamid: str) -> dict:
+        await self._wait_ready()
+        _, records = await self._account_registry(steamid)
+        return records
+
+    @guarded(list)
+    async def registry_duplicates(self, steamid: str) -> list:
+        await self._wait_ready()
+        account, records = await self._account_registry(steamid)
+        path = icons.shortcuts_vdf(_steam_root(), steamid)
+        duplicates = await asyncio.to_thread(icons.duplicate_shortcuts, path, records)
+        if duplicates:
+            self.log.add("duplicate", f"{account}: {len(duplicates)} extra InsertPlay shortcut(s)")
+        return duplicates
 
     @guarded(lambda: None)
-    async def registry_forget(self, guid: str) -> None:
-        self.registry.forget(guid)
+    async def registry_put(self, steamid: str, guid: str, record: dict) -> dict:
+        await self._wait_ready()
+        account, _ = await self._account_registry(steamid)
+        return self.registry.put(account, guid, record)
+
+    @guarded(lambda: None)
+    async def registry_forget(self, steamid: str, guid: str) -> None:
+        await self._wait_ready()
+        account, _ = await self._account_registry(steamid)
+        self.registry.forget(account, guid)
 
     @guarded(dict)
     async def get_settings(self) -> dict:
