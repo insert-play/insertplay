@@ -7,3 +7,5 @@ __pycache__/
 deck.config.json
 docs/drafts
 tools/.env
+recomps
+gog_games

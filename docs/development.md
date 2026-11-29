@@ -54,6 +54,8 @@ Today there is one: `tools/wsl-disk.ps1 mount|unmount|status`, which mounts a Li
 
 Devices are listed in `deck.config.json` (not in git; copy `deck.config.example.json`): `deck` is the dev Steam Deck (default) and `machine` the Steam Machine used as production. Add `--device machine` to any command to use another device.
 
+Each entry under `devices` has a `host` (IP or hostname), `user`, and `role`. For a Wi-Fi device, also set `wifi` to the **device's exact SSID**, for example `"CABO CANAVERAL 5G"`; this is the network the device normally joins, not the development PC's current SSID. Leave `wifi` out for a wired-only device. On a connection failure, compare the PC's active SSID with the selected entry's `wifi` before changing its DHCP address. On Windows, `netsh wlan show interfaces` prints the PC's active SSID.
+
 | Command | What for |
 |---|---|
 | `check` | Diagnostics: SSH, Decky, passwordless deploy, wake-on-LAN, plugin installed, Steam over CEF. Saves the device's MAC and sleep mode to `deck.config.json`; without an answer, says whether it may be asleep or the IP changed. |
@@ -113,7 +115,7 @@ In Chrome or Edge: `chrome://inspect` → **Configure…** → add `<ip>:8081` �
 That is the DevTools **of the Deck's Steam**: everything run there runs inside Steam, like the plugin. Keep it open while testing: frontend errors show up in red in **Console**. If Steam restarts, go back to `chrome://inspect` and click **inspect** again.
 
 ### Step 5b: on Windows, set the IP and check everything
-Copy `deck.config.example.json` to `deck.config.json` and fill in the IPs. Then:
+Copy `deck.config.example.json` to `deck.config.json` and fill in the IPs and each Wi-Fi device's `wifi` SSID. Then:
 ```powershell
 node scripts/deck.mjs check
 ```
