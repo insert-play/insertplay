@@ -276,7 +276,7 @@ export interface SaveRecord {
   at: number;
   device: string;
   strategy: string | null;
-  source: "manifest" | "server" | "inferred" | null;
+  source: "manifest" | "library" | "server" | "inferred" | "configured" | null;
   pending: boolean;
   hash?: string | null;
   rev?: string | null;
@@ -296,3 +296,17 @@ export interface SaveStatus {
 export const savesStatus = callable<[guid: string], (SaveStatus & { guid: string }) | null>("saves_status");
 export const savesOverview = callable<[], Record<string, SaveStatus> | null>("saves_overview");
 export const savesPush = callable<[guid: string], SaveRecord | null>("saves_push");
+
+export interface SteamSaveSelection {
+  selected: number[];
+  status: Record<string, SaveStatus>;
+}
+
+export const steamSavesList = callable<[steamid: string, appids?: number[]], SteamSaveSelection | null>("steam_saves_list");
+export const steamSaveLaunchOptions = callable<[appid: number, enabled: boolean, options: string], string | null>(
+  "steam_save_launch_options",
+);
+export const steamSaveSet = callable<
+  [steamid: string, appid: number, enabled: boolean],
+  { selected: number[]; enabled: boolean; key: string; migration: SaveRecord | null } | null
+>("steam_save_set");

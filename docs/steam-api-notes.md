@@ -358,6 +358,10 @@ Card `Bully`: old 8 GB SDHC (`SA08G`), ext4, ~0.4 MB/s write with the ext4 journ
   - the game opened fast and loaded the saves made on the Deck;
   - the resolution stayed each device's own (800p on the Deck, 4K on the Machine): Bully stores its settings outside `steamuser`.
 
+## Native Steam launch-options API (measured 2026-11-29)
+
+`SteamClient.Apps.SetAppLaunchOptions(appid, options)` was measured on 2026-11-29 with no game running. A no-op write of Bully's current empty string persisted unchanged, and `RegisterForAppDetails(12200, cb)` read it back as `strLaunchOptions: ""`. This is the setter used for native Steam save sync; `SetShortcutLaunchOptions` remains the shortcut-only call.
+
 ## Save sync launch hook (issue #63 stage 0, measured 2026-11-14, SteamOS 3.9.5, Decky v3.3.1)
 
 Two test shortcuts (`IP Teste Hook`: a mini card whose game is `sleep`, in a folder with a space in its name; `IP Teste Hook Proton`: the Captain Claw install), both removed afterwards. Launch options: `"<wrapper>" <key> -- "<root>/insertplay-start.sh" --guid <guid>`, exe `/bin/bash`. The wrapper ran the game without `exec`, trapped INT/TERM and logged with timestamps.

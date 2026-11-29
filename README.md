@@ -130,6 +130,10 @@ With **Sincronizar saves** on, each remote library game launches through a small
 
 Where each game keeps its save comes from the `saves` block of its card ([docs/card-format.md](docs/card-format.md#saves)): emulator memory cards, a file in the game folder, or the Wine prefix. A card without the block still syncs when the plugin can tell the strategy; otherwise a notification says the game has no sync. The server side, the algorithm and the files on the device are in [docs/remote-library.md](docs/remote-library.md#saves).
 
+Native Steam games in a mounted library can be enabled one at a time in the same panel. They are off by default, because most should keep using Steam Cloud. A selected game's Proton `steamuser` profile uses the same server algorithm and launch wrapper under the key `steam-<appid>`; Steam Cloud's separate `userdata/.../remote` folder is not included. Enabling performs the first upload/download immediately. It can coexist with **Save portátil**: the shared `flock` prevents a remote save transfer and a card migration from changing the same profile at once.
+
+Where each non-Steam game keeps its save comes from the `saves` block of its card ([docs/card-format.md](docs/card-format.md#saves)): emulator memory cards, a file in the game folder, or the Wine prefix. A card without the block still syncs when the plugin can tell the strategy; otherwise a notification says the game has no sync. The server side, the algorithm and the files on the device are in [docs/remote-library.md](docs/remote-library.md#saves).
+
 ## Known limitations
 
 - The shortcut registry is per device, but shortcuts are per Steam account: with two accounts on one device, a card can get a shortcut in each ([#8](https://github.com/insert-play/insertplay/issues/8)).

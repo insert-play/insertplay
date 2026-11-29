@@ -14,11 +14,12 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "py_modules"))
 from insertplay_decky import cards, icons, plugin_package, prefixes  # noqa: E402
 from insertplay_decky import retroachievements as ra  # noqa: E402
 from insertplay_decky import remote_library  # noqa: E402
+from insertplay_decky.saves import client as saves_http  # noqa: E402
 from insertplay_decky.saves import install as saves_install  # noqa: E402
 from insertplay_decky.saves import launch as saves_launch  # noqa: E402
 from insertplay_decky.saves import sync as saves_sync  # noqa: E402
 from insertplay_decky.manifest import GUID_RE, CardError, load_card, read_guid  # noqa: E402
-from insertplay_decky.store import EventLog, Registry, Settings  # noqa: E402
+from insertplay_decky.store import EventLog, Registry, Settings, SteamSaveSelections  # noqa: E402
 
 POLL_SECONDS = 1.0
 SAVES_RETRY_FIRST_SECONDS = 60.0
@@ -118,6 +119,7 @@ class Plugin:
         settings_dir = decky.DECKY_PLUGIN_SETTINGS_DIR
         self.registry = Registry(os.path.join(settings_dir, "registry.json"))
         self.settings = Settings(os.path.join(settings_dir, "settings.json"))
+        self.steam_saves = SteamSaveSelections(os.path.join(settings_dir, "steam_saves.json"))
         self.log = EventLog(os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "events.jsonl"))
         self.ra_credentials = ra.Credentials(os.path.join(settings_dir, "ra_credentials.json"))
         self.ra_cache = ra.Cache(os.path.join(decky.DECKY_PLUGIN_RUNTIME_DIR, "ra-cache"))
@@ -170,7 +172,13 @@ class Plugin:
             cfg = self.remote.config.load()
             settings = self.settings.all()
             saves_sync.write_config(
-                self.saves_paths, cfg["url"], cfg["token"], settings["savesSync"], settings["savesBackup"]
+                self.saves_paths,
+                cfg["url"],
+                cfg["token"],
+                settings["savesSync"],
+                settings["savesBackup"],
+                steam_root=_steam_root(),
+                steam_keys=[f"steam-{appid}" for appid in self.steam_saves.selected()],
             )
         except Exception:
             decky.logger.exception("InsertPlay: save sync config not written")
@@ -184,6 +192,22 @@ class Plugin:
             except CardError:
                 continue
         return self.remote.installed_root(guid)
+
+    def _steam_saves_root(self, key: str):
+        appid = saves_sync.steam_appid(key)
+        if appid is None:
+            return None
+        return saves_sync.steam_profile_root(_steam_root(), appid)
+
+    def _steam_saves_migrate(self, key: str, root: str) -> dict:
+        lock = saves_sync.Lock(self.saves_paths, key, 10)
+        if not lock.acquire():
+            return {"key": key, "op": "pull", "result": "busy", "message": "the game or portable save sync is running"}
+        try:
+            return saves_sync.Sync(self.saves_paths, key, root).pull()
+        finally:
+            lock.release()
+
 
     def _saves_log(self, record: dict) -> None:
         quiet = ("unchanged", "empty", "disabled", "busy")
@@ -252,8 +276,12 @@ class Plugin:
 
     def _saves_retry(self) -> list:
         out = []
+        steam_keys = set(saves_sync.load_config(self.saves_paths)["steamKeys"])
         for key in saves_sync.pending_keys(self.saves_paths):
-            root = self._saves_root(key) if GUID_RE.match(key) else None
+            appid = saves_sync.steam_appid(key)
+            if appid is not None and key not in steam_keys:
+                continue
+            root = self._saves_root(key) if appid is None else self._steam_saves_root(key)
             if root is None:
                 continue
             record = saves_sync.push(self.saves_paths, key, root, 0)
@@ -494,7 +522,8 @@ class Plugin:
             if not status["fsOk"]:
                 raise ValueError(status["reason"])
         results = await asyncio.to_thread(
-            prefixes.set_mode, real, mode, libs, appids, running, elsewhere, _steam_root(), decky.DECKY_PLUGIN_VERSION
+            prefixes.set_mode, real, mode, libs, appids, running, elsewhere, _steam_root(), decky.DECKY_PLUGIN_VERSION,
+            None, self.saves_paths.home
         )
         status = await asyncio.to_thread(prefixes.status, real)
         if status["mode"] == mode:
@@ -512,13 +541,15 @@ class Plugin:
         # When off, the pass goes ahead: it only copies from the card back to the SSD.
         if status["mode"] != "off" and not status["fsOk"]:
             return {}
-        results = await asyncio.to_thread(prefixes.sync, real, libs, appids, running, elsewhere, _steam_root())
+        results = await asyncio.to_thread(
+            prefixes.sync, real, libs, appids, running, elsewhere, _steam_root(), None, self.saves_paths.home
+        )
         self._log_portable(real, results)
         return results
 
     @guarded(lambda: None)
     async def portable_unlink_dangling(self, running: list = ()) -> list:
-        removed = await asyncio.to_thread(prefixes.unlink_dangling, _steam_root(), running)
+        removed = await asyncio.to_thread(prefixes.unlink_dangling, _steam_root(), running, self.saves_paths.home)
         if removed:
             self.log.add("portable", f"unlinked (card absent): {', '.join(map(str, removed))}")
         return removed
@@ -648,17 +679,34 @@ class Plugin:
     async def remote_artwork_base64(self, game_id: str, kind: str) -> str:
         return await asyncio.to_thread(self.remote.artwork_base64, game_id, kind)
 
+    @guarded(lambda: None)
+    async def steam_save_launch_options(self, appid: int, enabled: bool, options: str) -> str:
+        """Inserts/removes the existing save wrapper from a native Steam launch string."""
+        if isinstance(appid, bool) or not isinstance(appid, int) or not (0 < appid < 10**10):
+            raise ValueError(f"invalid Steam appid {appid!r}")
+        if not isinstance(enabled, bool) or not isinstance(options, str):
+            raise ValueError("enabled and options have invalid types")
+        if not self.saves_wrapper:
+            raise RuntimeError("save wrapper is unavailable")
+        key = f"steam-{appid}"
+        root = self._steam_saves_root(key)
+        changed = saves_launch.steam_wrap(options, key, root, self.saves_wrapper) if enabled else saves_launch.steam_unwrap(options, key, root, self.saves_wrapper)
+        if changed is None:
+            raise ValueError("cannot wrap this Steam save path safely")
+        return changed
+
     # Save sync (#63, docs/remote-library.md#saves). None = "don't know".
 
     @guarded(lambda: None)
     async def saves_status(self, guid: str) -> dict:
-        """Last sync result of one game on this device, and whether an upload is pending."""
-        if not GUID_RE.match(guid or ""):
-            raise ValueError(f"invalid guid {guid!r}")
-        guid = guid.lower()
-        state = await asyncio.to_thread(saves_sync.load_state, self.saves_paths, guid)
-        last = await asyncio.to_thread(saves_sync.last_result, self.saves_paths, guid)
-        return {"guid": guid, "last": last, "pending": bool(state.get("pending")), "rev": state.get("lastRev")}
+        """Last sync result of one GUID or steam-<appid> key on this device."""
+        if not saves_sync.KEY_RE.match(guid or ""):
+            raise ValueError(f"invalid save key {guid!r}")
+        key = guid.lower()
+        state = await asyncio.to_thread(saves_sync.load_state, self.saves_paths, key)
+        last = await asyncio.to_thread(saves_sync.last_result, self.saves_paths, key)
+        out = {"guid": key, "last": last, "pending": bool(state.get("pending")), "rev": state.get("lastRev")}
+        return {**out, "key": key} if saves_sync.steam_appid(key) is not None else out
 
     @guarded(lambda: None)
     async def saves_overview(self) -> dict:
@@ -667,19 +715,81 @@ class Plugin:
 
     @guarded(lambda: None)
     async def saves_push(self, guid: str) -> dict:
-        """Uploads the game's save if it changed. Idempotent; never while the game runs (the
-        wrapper holds the lock): the safety net of Steam's "game closed" event."""
-        if not GUID_RE.match(guid or ""):
-            raise ValueError(f"invalid guid {guid!r}")
-        guid = guid.lower()
-        if not self.remote.knows(guid):
-            return {"key": guid, "op": "push", "result": "not_library"}
-        root = self._saves_root(guid)
+        """Uploads a GUID library game or selected native Steam game if it changed."""
+        if not saves_sync.KEY_RE.match(guid or ""):
+            raise ValueError(f"invalid save key {guid!r}")
+        key = guid.lower()
+        if saves_sync.steam_appid(key) is not None:
+            if key not in saves_sync.load_config(self.saves_paths)["steamKeys"]:
+                return {"key": key, "op": "push", "result": "disabled"}
+            root = self._steam_saves_root(key)
+        else:
+            if not self.remote.knows(key):
+                return {"key": key, "op": "push", "result": "not_library"}
+            root = self._saves_root(key)
         if root is None:
-            return {"key": guid, "op": "push", "result": "not_here"}
-        record = await asyncio.to_thread(saves_sync.push, self.saves_paths, guid, root, 0)
+            return {"key": key, "op": "push", "result": "not_here"}
+        record = await asyncio.to_thread(saves_sync.push, self.saves_paths, key, root, 0)
         self._saves_log(record)
         return record
+
+    @guarded(lambda: None)
+    async def steam_saves_list(self, steamid: str, appids: list = ()) -> dict:
+        """Per-account view of the globally selected native Steam saves on the server."""
+        installed = sorted({appid for appid in appids if isinstance(appid, int) and not isinstance(appid, bool) and 0 < appid < 10**10})
+        if installed:
+            cfg = self.remote.config.load()
+            if cfg["url"] and cfg["token"]:
+                client = saves_http.Client(cfg["url"], cfg["token"], saves_sync.device_name())
+                enabled = []
+                for appid in installed:
+                    try:
+                        selection = client.steam_selection(appid)
+                        if selection is True:
+                            enabled.append(appid)
+                        elif selection is False:
+                            enabled.append(-appid)
+                    except saves_http.Offline:
+                        enabled = None
+                        break
+                if enabled is not None:
+                    for appid in installed:
+                        selected_state = next((v > 0 for v in enabled if abs(v) == appid), None)
+                        if selected_state is not None:
+                            await asyncio.to_thread(self.steam_saves.set, steamid, appid, selected_state)
+                    await asyncio.to_thread(self._saves_config)
+        selected = await asyncio.to_thread(self.steam_saves.all, steamid)
+        status = {}
+        for appid in selected:
+            key = f"steam-{appid}"
+            state = await asyncio.to_thread(saves_sync.load_state, self.saves_paths, key)
+            status[str(appid)] = {
+                "last": await asyncio.to_thread(saves_sync.last_result, self.saves_paths, key),
+                "pending": bool(state.get("pending")),
+                "rev": state.get("lastRev"),
+            }
+        return {"selected": selected, "status": status}
+
+    @guarded(lambda: None)
+    async def steam_save_set(self, steamid: str, appid: int, enabled: bool) -> dict:
+        """Changes one global opt-in. Enabling immediately performs this device's safe migration."""
+        if isinstance(appid, bool) or not isinstance(appid, int) or not (0 < appid < 10**10):
+            raise ValueError(f"invalid Steam appid {appid!r}")
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be boolean")
+        cfg = self.remote.config.load()
+        client = saves_http.Client(cfg["url"], cfg["token"], saves_sync.device_name())
+        await asyncio.to_thread(client.put_steam_selection, appid, enabled)
+        selected = await asyncio.to_thread(self.steam_saves.set, steamid, appid, enabled)
+        await asyncio.to_thread(self._saves_config)
+        key = f"steam-{appid}"
+        record = None
+        if enabled:
+            root = self._steam_saves_root(key)
+            record = await asyncio.to_thread(self._steam_saves_migrate, key, root)
+            self._saves_log(record)
+        self.log.add("saves", f"{key} steam sync = {enabled}")
+        return {"selected": selected, "enabled": enabled, "key": key, "migration": record}
 
     @guarded(lambda: None)
     async def saves_retry_pending(self) -> list:

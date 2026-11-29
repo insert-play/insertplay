@@ -35,6 +35,9 @@ import {
   savesPush,
   savesStatus,
   shortcutIcon,
+  steamSaveLaunchOptions,
+  steamSaveSet,
+  steamSavesList,
 } from "./backend";
 import { RemoteDisplay, setRemoteDisplay } from "./remote-steam";
 import { applyRemoteGameResult, remoteUninstallableAppids } from "./remote-menu";
@@ -47,6 +50,7 @@ import {
   currentSteamId,
   gameRunning,
   isHidden,
+  isSteamGame,
   launchOptions,
   mountedLibraries,
   openGamePage,
@@ -57,6 +61,7 @@ import {
   runSteamGame,
   setHidden,
   setShortcutIcon,
+  setSteamLaunchOptions,
   shortcutExists,
   updateShortcut,
   waitForApp,
@@ -664,7 +669,10 @@ async function steamCardInserted(card: SteamCard): Promise<void> {
 }
 
 export const onSteamLibrariesChanged = () =>
-  enqueue(checkSteamLibraries).catch((err) => report("Biblioteca Steam no cartão", err)).finally(refreshBadges);
+  enqueue(async () => {
+    await checkSteamLibraries();
+    await reconcileSteamSaveSync();
+  }).catch((err) => report("Biblioteca Steam no cartão", err)).finally(refreshBadges);
 
 export interface PortableCard {
   mount: string;
@@ -935,43 +943,53 @@ function toastSave(appid: number, guid: string, record: SaveRecord): void {
   savesToasted.set(guid, record.at);
   toaster.toast({ title: TITLE, body: text.body, logo: gameLogo(appid), duration: text.long ? 10000 : undefined });
 }
-export async function onGameStarted(appid: number): Promise<void> {
+
+async function lifecycleSaveKey(appid: number): Promise<string | null> {
   const guid = guidOf(appid);
-  if (!guid || !(await getSettings()).savesSync || !(await launchOptions(appid))?.includes("insertplay-run")) return;
+  if (guid) return (await getSettings()).savesSync ? guid : null;
+  const steamid = currentSteamId();
+  if (!steamid) return null;
+  const selection = await steamSavesList(steamid);
+  return selection?.selected.includes(appid) ? `steam-${appid}` : null;
+}
+
+export async function onGameStarted(appid: number): Promise<void> {
+  const key = await lifecycleSaveKey(appid);
+  if (!key || !(await launchOptions(appid))?.includes("insertplay-run")) return;
   const started = Date.now() / 1000 - 5;
   const deadline = Date.now() + SAVES_START_WAIT_MS;
   while (Date.now() < deadline) {
-    const last = (await savesStatus(guid))?.last;
+    const last = (await savesStatus(key))?.last;
     if (last && last.op === "pull" && last.at >= started) {
-      toastSave(appid, guid, last);
+      toastSave(appid, key, last);
       return;
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
 }
 async function savesAfterGame(appid: number): Promise<void> {
-  const guid = guidOf(appid);
-  if (!guid || !(await getSettings()).savesSync) return;
+  const key = await lifecycleSaveKey(appid);
+  if (!key) return;
   const closed = Date.now() / 1000 - 5;
   await new Promise((r) => setTimeout(r, SAVES_AFTER_GAME_MS));
-  let pushed = await savesPush(guid);
+  let pushed = await savesPush(key);
   if (pushed && pushed.result !== "unchanged" && pushed.result !== "busy") {
-    toastSave(appid, guid, pushed);
+    toastSave(appid, key, pushed);
     return;
   }
   const deadline = Date.now() + SAVES_BUSY_WAIT_MS;
   for (let i = 1; ; i++) {
-    const last = (await savesStatus(guid))?.last;
+    const last = (await savesStatus(key))?.last;
     if (last && last.op === "push" && last.at >= closed) {
-      toastSave(appid, guid, last);
+      toastSave(appid, key, last);
       return;
     }
     if (pushed?.result !== "busy" || Date.now() > deadline) return;
     await new Promise((r) => setTimeout(r, 2000));
     if (i % 8 === 0) {
-      pushed = await savesPush(guid);
+      pushed = await savesPush(key);
       if (pushed && pushed.result !== "unchanged" && pushed.result !== "busy") {
-        toastSave(appid, guid, pushed);
+        toastSave(appid, key, pushed);
         return;
       }
     }
@@ -1077,3 +1095,43 @@ export const remoteSteamHandlers = {
   },
   uninstall(appid: number) { confirmRemoteUninstall(appid); },
 };
+export async function setSteamSaveSync(appid: number, enabled: boolean): Promise<SaveRecord | null> {
+  const steamid = currentSteamId();
+  if (!steamid) throw new Error("não foi possível identificar a conta Steam");
+  if (runningAppids()?.includes(appid)) throw new Error("feche o jogo antes de mudar a sincronização");
+  const original = await launchOptions(appid);
+  if (typeof original !== "string") throw new Error("não foi possível ler as opções de abertura do jogo");
+  const changed = await steamSaveLaunchOptions(appid, enabled, original);
+  if (changed === null || changed === undefined) throw new Error("o wrapper de saves não está disponível");
+  setSteamLaunchOptions(appid, changed);
+  try {
+    const result = await steamSaveSet(steamid, appid, enabled);
+    if (!result) throw new Error("não foi possível salvar a configuração de saves");
+    return result.migration;
+  } catch (err) {
+    const current = await launchOptions(appid);
+    if (current === changed) setSteamLaunchOptions(appid, original);
+    throw err;
+  }
+}
+
+/** Reconcile globally enabled/disabled Steam save selections into this device's launch options automatically at startup and library changes. */
+export async function reconcileSteamSaveSync(): Promise<void> {
+  const steamid = currentSteamId();
+  const running = runningAppids();
+  if (!steamid || running === null) return;
+  const libraries = await mountedLibraries();
+  const appids = [...new Set(libraries.flatMap((library) => library.apps))].filter(isSteamGame);
+  const selection = await steamSavesList(steamid, appids);
+  if (!selection) return;
+  const selected = new Set(selection.selected);
+  for (const appid of appids) {
+    if (running.includes(appid)) continue;
+    const options = await launchOptions(appid);
+    if (typeof options !== "string") continue;
+    const enabled = options.includes("insertplay-run") && options.includes(`steam-${appid}`);
+    const desired = selected.has(appid);
+    if (enabled === desired) continue;
+    await setSteamSaveSync(appid, desired);
+  }
+}

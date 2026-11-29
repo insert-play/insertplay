@@ -191,3 +191,16 @@ class Client:
         if status != 200 or not isinstance(data, dict):
             raise ServerError(status, "backup")
         return data
+
+    def steam_selection(self, appid: int):
+        data = self.strategy(f"steam-{appid}")
+        if data is None or "syncEnabled" not in data:
+            return None
+        return data.get("syncEnabled") is True
+
+    def put_steam_selection(self, appid: int, enabled: bool) -> dict:
+        key = f"steam-{appid}"
+        old = self.strategy(key) or {"strategy": "steam-userdata"}
+        data = {**old, "strategy": str(old.get("strategy") or "steam-userdata"), "syncEnabled": bool(enabled)}
+        self.put_strategy(key, data)
+        return data
