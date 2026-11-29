@@ -178,7 +178,31 @@ class Dolphin(Strategy):
     default_paths = ("dolphin/User/GC", "dolphin/User/Wii/title/00010000/*/data")
 
 
-REGISTRY = {cls.name: cls() for cls in (ProtonDefault, CustomPath, DuckStation, Pcsx2, Cemu, Dolphin)}
+class SteamUserdata(Strategy):
+    """All files below the native Steam game's Proton Windows user profile.
+
+    `root` is compatdata/<appid>/pfx/drive_c/users/steamuser (resolved through an
+    InsertPlay portable-save symlink). A single-segment wildcard makes every child a
+    concrete save root while keeping the existing archive path validation.
+    """
+
+    name = "steam-userdata"
+    default_paths = ("*",)
+    # The same per-device Proton/driver caches excluded by proton-default, but relative
+    # to each concrete top-level folder matched by the wildcard.
+    default_exclude = (
+        "Temp",
+        "Local/Temp",
+        "Local/Microsoft",
+        "LocalLow/Microsoft",
+        "Roaming/Microsoft",
+        "Local/D3DSCache",
+        "Local/NVIDIA",
+        "Local/AMD",
+    )
+
+
+REGISTRY = {cls.name: cls() for cls in (ProtonDefault, CustomPath, DuckStation, Pcsx2, Cemu, Dolphin, SteamUserdata)}
 
 
 def _get(data, key):

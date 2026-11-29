@@ -773,3 +773,80 @@ def test_deleted_local_save_is_downloaded_again(server, tmp_path):
     r = machine.pull()
     assert r["result"] == "downloaded"
     assert read(machine.root, "game/CLAW.USR") == b"world5"
+
+
+def test_native_steam_save_reuses_sync_engine_and_is_opt_in(server, tmp_path):
+    key = "steam-12200"
+    deck_steam = str(tmp_path / "deck" / "Steam")
+    machine_steam = str(tmp_path / "machine" / "Steam")
+    deck_paths = sync.Paths(str(tmp_path / "deck" / "home"))
+    machine_paths = sync.Paths(str(tmp_path / "machine" / "home"))
+    deck_root = sync.steam_profile_root(deck_steam, 12200)
+    machine_root = sync.steam_profile_root(machine_steam, 12200)
+    os.makedirs(deck_root)
+    sync.write_config(deck_paths, server.url, TOKEN, True, True, "deck", deck_steam, [key])
+    sync.write_config(machine_paths, server.url, TOKEN, True, True, "machine", machine_steam, [key])
+    write(deck_root, "Documents/Bully Scholarship Edition/BullyFile1", "deck-save", mtime=5000)
+
+    assert sync.pull(deck_paths, key, deck_root)["result"] == "uploaded"
+    assert sync.pull(machine_paths, key, machine_root)["result"] == "downloaded"
+    assert read(machine_root, "Documents/Bully Scholarship Edition/BullyFile1") == b"deck-save"
+
+    write(machine_root, "Documents/Bully Scholarship Edition/BullyFile1", "machine-save", mtime=6000)
+    assert sync.Sync(machine_paths, key, machine_root).push()["result"] == "uploaded"
+    assert sync.pull(deck_paths, key, deck_root)["result"] == "downloaded"
+    assert read(deck_root, "Documents/Bully Scholarship Edition/BullyFile1") == b"machine-save"
+
+    disabled = sync.Paths(str(tmp_path / "disabled" / "home"))
+    disabled_root = sync.steam_profile_root(str(tmp_path / "disabled" / "Steam"), 12200)
+    write(disabled_root, "Documents/save", "local")
+    sync.write_config(disabled, server.url, TOKEN, True, True, "disabled", str(tmp_path / "disabled" / "Steam"))
+    assert sync.pull(disabled, key, disabled_root)["result"] == "disabled"
+
+
+@linux
+def test_native_steam_save_sync_follows_portable_userdata_link(server, tmp_path):
+    key = "steam-12200"
+    steam_root = str(tmp_path / "home" / "Steam")
+    logical = sync.steam_profile_root(steam_root, 12200)
+    card = str(tmp_path / "card" / ".insertplay" / "users" / "12200" / "steamuser")
+    os.makedirs(card)
+    os.makedirs(os.path.dirname(logical), exist_ok=True)
+    os.symlink(card, logical)
+    paths = sync.Paths(str(tmp_path / "home" / "insertplay"))
+    sync.write_config(paths, server.url, TOKEN, False, True, "deck", steam_root, [key])
+    write(card, "Documents/Bully Scholarship Edition/BullyFile1", "on-card", mtime=5000)
+
+    result = sync.pull(paths, key, logical)
+    assert result["result"] == "uploaded" and result["strategy"] == "steam-userdata"
+    assert read(card, "Documents/Bully Scholarship Edition/BullyFile1") == b"on-card"
+
+
+def test_wrap_native_steam_launch_options_round_trip():
+    wrapper = "/home/deck/.local/share/insertplay/bin/insertplay-run"
+    root = "/home/deck/.local/share/Steam/steamapps/compatdata/12200/pfx/drive_c/users/steamuser"
+    key = "steam-12200"
+    cases = [
+        "",
+        "-windowed -nosplash",
+        "PROTON_LOG=1 %command% -windowed",
+        "gamemoderun %command% -nosplash",
+    ]
+    for original in cases:
+        wrapped = launch.steam_wrap(original, key, root, wrapper)
+        assert wrapped != original and "insertplay-run" in wrapped and "%command%" in wrapped
+        assert launch.steam_wrap(wrapped, key, root, wrapper) == wrapped
+        assert launch.steam_unwrap(wrapped, key, root, wrapper) == original
+    assert launch.steam_wrap("%command%", "not-steam", root, wrapper) is None
+
+
+def test_global_steam_selection_uses_strategy_metadata(server):
+    client = http.Client(server.url, TOKEN, "deck")
+    assert client.steam_selection(12200) is False or client.steam_selection(12200) is None
+    assert server.store.strategy("steam-12200") is None
+    client.put_steam_selection(12200, True)
+    assert client.steam_selection(12200) is True
+    stored = server.store.strategy("steam-12200")
+    assert stored == {"strategy": "steam-userdata", "syncEnabled": True}
+    client.put_steam_selection(12200, False)
+    assert client.steam_selection(12200) is False

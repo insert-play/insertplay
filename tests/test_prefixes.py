@@ -589,3 +589,22 @@ def test_live_appids_reads_steamappid_from_proc(tmp_path):
         (tmp_path / pid / "environ").write_bytes(env)
     os.makedirs(tmp_path / "12")  # no readable environ
     assert prefixes.live_appids(str(tmp_path)) == {12200}
+
+
+def test_portable_sync_waits_for_remote_save_lock(env, tmp_path):
+    from insertplay_decky.saves.sync import Lock, Paths
+
+    make_prefix(ssd(env), save_mtime=NOW - 10)
+    prefixes._write_mode(env["mount"], "prefix", "0.5.0")
+    saves_home = str(tmp_path / "insertplay")
+    lock = Lock(Paths(saves_home), f"steam-{APPID}")
+    assert lock.acquire()
+    try:
+        result = prefixes.sync(
+            env["mount"], env["libraries"], [APPID], [], [], env["steam"], now=NOW,
+            saves_home=saves_home,
+        )
+        assert result == {APPID: "busy"}
+        assert not os.path.exists(prefixes.card_prefix(env["mount"], APPID))
+    finally:
+        lock.release()

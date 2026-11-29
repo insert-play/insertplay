@@ -580,3 +580,88 @@ def test_save_sync_wraps_only_library_games(main, tmp_path, monkeypatch):
             await plugin._unload()
 
     asyncio.run(scenario())
+
+
+def test_native_steam_save_selection_and_migration_are_account_scoped(main, monkeypatch):
+    records = []
+
+    def pull(paths, key, root):
+        records.append((key, root))
+        return {"key": key, "op": "pull", "result": "uploaded", "message": "", "at": 1, "device": "deck"}
+
+    monkeypatch.setattr(main.Plugin, "_steam_saves_migrate", pull)
+    remote_selection = {}
+
+    class SelectionClient:
+        def __init__(self, *args):
+            pass
+
+        def put_steam_selection(self, appid, enabled):
+            remote_selection[appid] = enabled
+
+    monkeypatch.setattr(main.saves_http, "Client", SelectionClient)
+
+    async def scenario():
+        plugin = main.Plugin()
+        await plugin._main()
+        try:
+            first = await plugin.steam_save_set("76561198068701803", 12200, True)
+            other = await plugin.steam_saves_list("76561198345355298")
+            own = await plugin.steam_saves_list("76561198068701803")
+            config = json.loads(open(plugin.saves_paths.config, encoding="utf-8").read())
+            off = await plugin.steam_save_set("76561198068701803", 12200, False)
+            return first, other, own, config, off
+        finally:
+            await plugin._unload()
+
+    first, other, own, config, off = asyncio.run(scenario())
+    assert first["selected"] == [12200] and first["migration"]["result"] == "uploaded"
+    assert other == {"selected": [], "status": {}}
+    assert own["selected"] == [12200]
+    assert config["steamKeys"] == ["steam-12200"]
+    assert records[0][0] == "steam-12200"
+    assert records[0][1].endswith(os.path.join("compatdata", "12200", "pfx", "drive_c", "users", "steamuser"))
+    assert off["selected"] == [] and off["migration"] is None
+    assert remote_selection == {12200: False}
+
+
+def test_native_steam_shared_selection_reconciles_wrapper_config(main, monkeypatch):
+    class SelectionClient:
+        def __init__(self, *args):
+            pass
+
+        def steam_selection(self, appid):
+            return appid == 12200
+
+    monkeypatch.setattr(main.saves_http, "Client", SelectionClient)
+    monkeypatch.setattr(main.remote_library.Config, "load", lambda self: {"url": "http://server/", "token": "s" * 40})
+
+    async def scenario():
+        plugin = main.Plugin()
+        await plugin._main()
+        try:
+            result = await plugin.steam_saves_list("76561198068701803", [12200, 19680])
+            config = json.loads(open(plugin.saves_paths.config, encoding="utf-8").read())
+            return result, config
+        finally:
+            await plugin._unload()
+
+    result, config = asyncio.run(scenario())
+    assert result["selected"] == [12200]
+    assert config["steamKeys"] == ["steam-12200"]
+
+
+def test_native_steam_save_set_rejects_invalid_appids(main):
+    async def scenario():
+        plugin = main.Plugin()
+        await plugin._main()
+        try:
+            return await asyncio.gather(
+                plugin.steam_save_set("76561198068701803", 0, True),
+                plugin.steam_save_set("76561198068701803", 10**10, True),
+                plugin.steam_save_set("76561198068701803", True, True),
+            )
+        finally:
+            await plugin._unload()
+
+    assert asyncio.run(scenario()) == [None, None, None]

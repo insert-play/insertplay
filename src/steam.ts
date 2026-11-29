@@ -310,6 +310,12 @@ export function appName(appid: number): string {
   return apps()?.GetAppOverviewByAppID?.(appid)?.display_name || `app ${appid}`;
 }
 
+/** Steam app_type 1 is a game. Tools such as Proton, runtimes and redistributables use other
+ * values (measured 2026-11-29: Proton and Steam Linux Runtime are type 4). */
+export function isSteamGame(appid: number): boolean {
+  return Number(apps()?.GetAppOverviewByAppID?.(appid)?.app_type) === 1;
+}
+
 /** The game's icon as an `<img>` URL; `null` = none. Measured on the Deck (2026-10-31): a
  *  shortcut gives a `data:` URI with its `SetShortcutIcon` icon, a Steam game gives the CDN
  *  URL. Cosmetic: never throws. */
@@ -377,4 +383,11 @@ export function launchOptions(appid: number): Promise<string | undefined> {
     else if (!registration) finish(undefined);
     else setTimeout(() => finish(undefined), 3000);
   });
+}
+
+/** Native Steam app launch options. Measured on the Deck (SteamOS 3.9.5, 2026-11-29):
+ * `SetAppLaunchOptions(appid, options)` persisted an unchanged string; `RegisterForAppDetails`
+ * exposed the same value in `strLaunchOptions`. */
+export function setSteamLaunchOptions(appid: number, options: string): void {
+  method(client()?.Apps, "SetAppLaunchOptions", "SteamClient.Apps.SetAppLaunchOptions")(appid, options);
 }

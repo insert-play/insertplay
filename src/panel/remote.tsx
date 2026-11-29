@@ -9,6 +9,7 @@ import {
   remoteSetConfig,
   savesOverview,
   setSetting,
+  steamSavesList,
 } from "../backend";
 import {
   RemoteAction,
@@ -17,7 +18,9 @@ import {
   refreshRemoteIndex,
   remoteAction,
   remoteLibraryGames,
+  setSteamSaveSync,
 } from "../flow";
+import { appName, currentSteamId, isSteamGame, mountedLibraries } from "../steam";
 import { SecretField, failed, gb, remoteDetail } from "./common";
 
 function ago(at: number): string {
@@ -86,9 +89,6 @@ function RemoteGameRow({ game, save, syncOn }: { game: RemoteGame; save?: SaveSt
   return (
     <PanelSectionRow>
       <div style={{ fontWeight: "bold" }}>{game.name}</div>
-      <div style={{ fontSize: "0.8em", opacity: 0.7, color: s === "error" ? "#e57373" : undefined }}>
-        {remoteDetail(game)}
-      </div>
       {line && (
         <div style={{ fontSize: "0.8em", opacity: 0.7, color: line.error ? "#e57373" : undefined }}>{line.text}</div>
       )}
@@ -121,6 +121,42 @@ function RemoteGameRow({ game, save, syncOn }: { game: RemoteGame; save?: SaveSt
   );
 }
 
+interface SteamSaveGame {
+  appid: number;
+  name: string;
+  selected: boolean;
+  save?: SaveStatus;
+}
+
+function SteamSaveRow({ game, refresh }: { game: SteamSaveGame; refresh: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const change = async (enabled: boolean) => {
+    setBusy(true);
+    try {
+      await setSteamSaveSync(game.appid, enabled);
+      await refresh();
+    } catch (err) {
+      failed("Saves Steam", err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const line = game.selected ? saveLine(game.save) : null;
+  return (
+    <PanelSectionRow>
+      <ToggleField
+        label={game.name}
+        checked={game.selected}
+        disabled={busy}
+        onChange={(enabled) => void change(enabled)}
+      />
+      {line && (
+        <div style={{ fontSize: "0.8em", opacity: 0.7, color: line.error ? "#e57373" : undefined }}>{line.text}</div>
+      )}
+    </PanelSectionRow>
+  );
+}
+
 /** "Biblioteca Remota" (#45): server address and token, and the games of its index. */
 export function RemotePage() {
   // undefined = still asking the backend
@@ -133,6 +169,29 @@ export function RemotePage() {
   const [editing, setEditing] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [saves, setSaves] = useState<Record<string, SaveStatus>>({});
+  const [steamGames, setSteamGames] = useState<SteamSaveGame[]>([]);
+
+  const refreshSteamGames = async () => {
+    const steamid = currentSteamId();
+    if (!steamid) {
+      setSteamGames([]);
+      return;
+    }
+    const libraries = await mountedLibraries();
+    const appids = [...new Set(libraries.flatMap((library) => library.apps))]
+      .filter(isSteamGame)
+      .sort((a, b) => appName(a).localeCompare(appName(b)));
+    const selection = await steamSavesList(steamid, appids);
+    const selected = new Set(selection?.selected ?? []);
+    setSteamGames(
+      appids.map((appid) => ({
+        appid,
+        name: appName(appid),
+        selected: selected.has(appid),
+        save: selection?.status[String(appid)],
+      })),
+    );
+  };
 
   useEffect(() => {
     void remoteGetConfig().then((c) => {
@@ -146,6 +205,15 @@ export function RemotePage() {
     return stop;
   }, []);
   const syncOn = Boolean(settings?.savesSync);
+  useEffect(() => {
+    if (!config?.url || !config.tokenSet) {
+      setSteamGames([]);
+      return;
+    }
+    void refreshSteamGames().catch((err) => failed("Saves Steam", err));
+    const timer = setInterval(() => void refreshSteamGames().catch(() => undefined), 30_000);
+    return () => clearInterval(timer);
+  }, [config?.url, config?.tokenSet]);
   useEffect(() => {
     if (!syncOn) return;
     const readSaves = () => void savesOverview().then((o) => o && setSaves(o));
@@ -246,10 +314,20 @@ export function RemotePage() {
               label="Guardar backup dos saves"
               description="Ao trocar o save, o anterior fica guardado no servidor (até 50 MB por jogo; um save maior fica sem backup)."
               checked={settings?.savesBackup ?? true}
-              disabled={!settings || !settings.savesSync}
+              disabled={!settings || (!settings.savesSync && !steamGames.some((game) => game.selected))}
               onChange={(value) => toggle("savesBackup", value)}
             />
           </PanelSectionRow>
+          <PanelSectionRow>
+            <div style={{ fontWeight: "bold" }}>Jogos Steam instalados</div>
+            <div style={{ fontSize: "0.8em", opacity: 0.7 }}>
+              Ative apenas jogos sem Steam Cloud ou cuja sincronização em nuvem esteja quebrada. A escolha é compartilhada por todos os aparelhos.
+            </div>
+          </PanelSectionRow>
+          {steamGames.map((game) => (
+            <SteamSaveRow key={game.appid} game={game} refresh={refreshSteamGames} />
+          ))}
+          {steamGames.length === 0 && <PanelSectionRow>Nenhum jogo Steam instalado encontrado.</PanelSectionRow>}
         </>
       )}
       {configured &&

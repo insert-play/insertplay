@@ -104,6 +104,53 @@ class Registry:
             self.seed(account, data)
 
 
+class SteamSaveSelections:
+    """Opt-in appids for native Steam save sync, isolated by Steam account."""
+
+    def __init__(self, path: str):
+        self.path = path
+
+    def _data(self) -> dict:
+        data = _load(self.path, {})
+        return data if isinstance(data, dict) and isinstance(data.get("accounts"), dict) else {"accounts": {}}
+
+    @staticmethod
+    def _valid_account(account: str) -> str:
+        account = str(account or "")
+        if not account.isdigit():
+            raise ValueError("invalid Steam account")
+        return account
+
+    def all(self, account: str) -> list:
+        accounts = self._data()["accounts"]
+        values = accounts.get(self._valid_account(account), [])
+        return sorted({int(v) for v in values if isinstance(v, int) and not isinstance(v, bool) and 0 < v < 10**10})
+
+    def selected(self) -> set:
+        out = set()
+        for account in self._data()["accounts"]:
+            if isinstance(account, str) and account.isdigit():
+                out.update(self.all(account))
+        return out
+
+    def set(self, account: str, appid: int, enabled: bool) -> list:
+        account = self._valid_account(account)
+        if isinstance(appid, bool) or not isinstance(appid, int) or not (0 < appid < 10**10):
+            raise ValueError(f"invalid Steam appid {appid!r}")
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be boolean")
+        data = self._data()
+        accounts = dict(data["accounts"])
+        values = set(self.all(account))
+        if enabled:
+            values.add(appid)
+        else:
+            values.discard(appid)
+        accounts[account] = sorted(values)
+        _save(self.path, {"version": 1, "accounts": accounts})
+        return sorted(values)
+
+
 # savesSync / savesBackup: save sync through the remote library (#63), global for now (#68).
 DEFAULT_SETTINGS = {"onInsert": "launch", "hideRemoved": True, "savesSync": False, "savesBackup": True}
 # Settings that take one value from a list, not any value of the default's type.

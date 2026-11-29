@@ -23,6 +23,7 @@ import stat
 import time
 
 from .store import _load, _save
+from .saves.sync import Lock, Paths
 
 CARD_DIR = ".insertplay"
 CONFIG_NAME = "portable-saves.json"
@@ -229,6 +230,13 @@ def _running(appid: int, running=()) -> bool:
     return appid in running or appid in LIVE_APPIDS()
 
 
+def _save_lock(saves_home: str, appid: int):
+    if not saves_home:
+        return None, True
+    lock = Lock(Paths(saves_home), f"steam-{appid}")
+    return lock, lock.acquire()
+
+
 def _ours(link: str, layout: Layout) -> bool:
     return os.path.islink(link) and layout.mark in os.readlink(link)
 
@@ -383,7 +391,8 @@ def _restore(link: str, src: str, layout: Layout, appid: int, running=()) -> str
     return "restored"
 
 
-def sync(mount: str, libraries: list, appids: list, running: list, elsewhere: list, steam_root: str, now=None) -> dict:
+def sync(mount: str, libraries: list, appids: list, running: list, elsewhere: list, steam_root: str, now=None,
+         saves_home: str = None) -> dict:
     """One portable saves pass over a card. When off, does nothing. Returns
     `{appid: result}`.
 
@@ -393,20 +402,18 @@ def sync(mount: str, libraries: list, appids: list, running: list, elsewhere: li
       uninstalled, it only loses the link. The card is never deleted."""
     mode = get_mode(mount)
     if mode == "off":
-        # Turned off on another device: the links this device still has to the card
-        # become copies, otherwise the game would keep writing to the card and, without the card, the save
-        # would vanish from this device. With no links, does nothing.
-        return _release_all(mount, running, steam_root)
+        return _release_all(mount, running, steam_root, saves_home)
     layout = LAYOUTS[mode]
     now = time.time() if now is None else now
     running = set(running) | LIVE_APPIDS()
     elsewhere = set(elsewhere)
     out = {}
-    # Mode switched on another device ("Saves" <-> "Prefixo completo"): this device's link for the old
-    # mode becomes a copy again before applying the new one. Without this the new mode
-    # saw the old link as foreign (`foreign`) and the game kept using the old data.
     for appid, (kind, link) in sorted(_links_to(steam_root, mount).items()):
         if kind is layout:
+            continue
+        lock, acquired = _save_lock(saves_home, appid)
+        if not acquired:
+            out[appid] = "busy"
             continue
         try:
             src = kind.card(mount, appid)
@@ -415,20 +422,32 @@ def sync(mount: str, libraries: list, appids: list, running: list, elsewhere: li
                 os.remove(link)
         except OSError as exc:
             result = f"error: {exc}"
+        finally:
+            lock.release() if lock else None
         if result != "restored":
-            out[appid] = result  # open game or failure: the new mode waits for that game
+            out[appid] = result
     for appid in sorted(set(appids)):
         if appid in out:
             continue
         if appid in running:
             out[appid] = "running"
             continue
+        lock, acquired = _save_lock(saves_home, appid)
+        if not acquired:
+            out[appid] = "busy"
+            continue
         try:
             out[appid] = sync_app(layout, mount, libraries, appid, steam_root, now, running)
         except OSError as exc:
             out[appid] = f"error: {exc}"
+        finally:
+            lock.release() if lock else None
     for appid, (kind, link) in sorted(_links_to(steam_root, mount).items()):
         if appid in out or appid in running:
+            continue
+        lock, acquired = _save_lock(saves_home, appid)
+        if not acquired:
+            out[appid] = "busy"
             continue
         try:
             src = kind.card(mount, appid)
@@ -439,10 +458,12 @@ def sync(mount: str, libraries: list, appids: list, running: list, elsewhere: li
                 out[appid] = "unlinked"
         except OSError as exc:
             out[appid] = f"error: {exc}"
+        finally:
+            lock.release() if lock else None
     return out
 
 
-def _release_all(mount: str, running: list, steam_root: str) -> dict:
+def _release_all(mount: str, running: list, steam_root: str, saves_home: str = None) -> dict:
     """Every link to the card becomes a copy on the SSD. With a card game open, touches
     nothing (returns `running` for it)."""
     links = _links_to(steam_root, mount)
@@ -452,6 +473,10 @@ def _release_all(mount: str, running: list, steam_root: str) -> dict:
         return {appid: "running" for appid in busy}
     out = {}
     for appid, (layout, link) in sorted(links.items()):
+        lock, acquired = _save_lock(saves_home, appid)
+        if not acquired:
+            out[appid] = "busy"
+            continue
         src = layout.card(mount, appid)
         try:
             if layout.valid(src):
@@ -461,11 +486,13 @@ def _release_all(mount: str, running: list, steam_root: str) -> dict:
                 out[appid] = "unlinked"
         except OSError as exc:
             out[appid] = f"error: {exc}"
+        finally:
+            lock.release() if lock else None
     return out
 
 
 def set_mode(mount: str, mode: str, libraries: list, appids: list, running: list, elsewhere: list,
-             steam_root: str, version: str, now=None) -> dict:
+             steam_root: str, version: str, now=None, saves_home: str = None) -> dict:
     """Switches the card's mode. Leaving a mode copies back to the SSD what was on the
     card; entering a mode already runs the first pass. If a card game is open,
     nothing changes (result `running`)."""
@@ -473,21 +500,19 @@ def set_mode(mount: str, mode: str, libraries: list, appids: list, running: list
         raise ValueError(f"unknown portable mode: {mode!r}")
     current = get_mode(mount)
     if current == mode:
-        # choosing the active mode again isn't a switch: just a pass
-        return sync(mount, libraries, appids, running, elsewhere, steam_root, now)
+        return sync(mount, libraries, appids, running, elsewhere, steam_root, now, saves_home)
     results = {}
     if current != "off":
-        results = _release_all(mount, running, steam_root)
-        # open game or failed copy back: the mode stays, to try again
-        if any(r in ("running", "changed") or r.startswith("error") for r in results.values()):
+        results = _release_all(mount, running, steam_root, saves_home)
+        if any(r in ("running", "busy", "changed") or r.startswith("error") for r in results.values()):
             return results
     _write_mode(mount, mode, version)
     if mode != "off":
-        results.update(sync(mount, libraries, appids, running, elsewhere, steam_root, now))
+        results.update(sync(mount, libraries, appids, running, elsewhere, steam_root, now, saves_home))
     return results
 
 
-def unlink_dangling(steam_root: str, running=()) -> list:
+def unlink_dangling(steam_root: str, running=(), saves_home: str = None) -> list:
     """Removes our links whose card isn't mounted (broken link). Measured:
     harmless for Steam, but it would get in the way of reinstalling the game on the SSD with the card out.
     An open game keeps its link: the card may come back, and the normal pass doesn't touch an open
@@ -502,9 +527,16 @@ def unlink_dangling(steam_root: str, running=()) -> list:
     for name in sorted(names):
         if not name.isdigit() or int(name) in running:
             continue
-        for layout in LAYOUTS.values():
-            link = layout.ssd(steam_root, int(name))
-            if _ours(link, layout) and not os.path.exists(link):
-                os.remove(link)
-                removed.append(int(name))
+        appid = int(name)
+        lock, acquired = _save_lock(saves_home, appid)
+        if not acquired:
+            continue
+        try:
+            for layout in LAYOUTS.values():
+                link = layout.ssd(steam_root, appid)
+                if _ours(link, layout) and not os.path.exists(link):
+                    os.remove(link)
+                    removed.append(appid)
+        finally:
+            lock.release() if lock else None
     return removed

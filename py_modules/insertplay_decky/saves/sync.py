@@ -26,9 +26,7 @@ KEY_RE = re.compile(r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 DEVICE_RE = re.compile(r"[^A-Za-z0-9._-]")
 IDENTITY = "shortcut-identity.json"
-
-# results that leave the game without sync this time (the wrapper runs the game directly)
-SKIP = ("disabled", "wrong_card", "no_strategy", "busy")
+STEAM_KEY_RE = re.compile(r"^steam-([0-9]{1,10})$")
 
 
 def default_home() -> str:
@@ -93,13 +91,24 @@ def load_config(paths: Paths) -> dict:
         "sync": data.get("sync") is True,
         "backup": data.get("backup") is not False,
         "device": data.get("device") if isinstance(data.get("device"), str) and data.get("device") else device_name(),
+        "steamRoot": data.get("steamRoot") if isinstance(data.get("steamRoot"), str) else os.path.join(os.path.expanduser("~"), ".local", "share", "Steam"),
+        "steamKeys": sorted({k for k in (data.get("steamKeys") or []) if isinstance(k, str) and steam_appid(k) is not None}),
     }
 
 
-def write_config(paths: Paths, url, token, sync: bool, backup: bool, device: str = None) -> None:
+def write_config(paths: Paths, url, token, sync: bool, backup: bool, device: str = None,
+                 steam_root: str = None, steam_keys=None) -> None:
     _write_json(
         paths.config,
-        {"url": url, "token": token, "sync": bool(sync), "backup": bool(backup), "device": device or device_name()},
+        {
+            "url": url,
+            "token": token,
+            "sync": bool(sync),
+            "backup": bool(backup),
+            "device": device or device_name(),
+            "steamRoot": steam_root or os.path.join(os.path.expanduser("~"), ".local", "share", "Steam"),
+            "steamKeys": sorted({k for k in (steam_keys or []) if isinstance(k, str) and steam_appid(k) is not None}),
+        },
         private=True,
     )
 
@@ -274,9 +283,15 @@ class Sync:
         if not KEY_RE.match(self.key or ""):
             return self._record(op, "wrong_card", "invalid key")
         cfg = self.config
-        if not cfg["sync"] or not cfg["url"] or not cfg["token"]:
+        appid = steam_appid(self.key)
+        enabled = self.key in cfg["steamKeys"] if appid is not None else cfg["sync"]
+        if not enabled or not cfg["url"] or not cfg["token"]:
             return self._record(op, "disabled")
-        if identity_guid(self.root) != self.key:
+        if appid is not None:
+            expected = steam_profile_root(cfg["steamRoot"], appid)
+            if os.path.normcase(os.path.realpath(self.root)) != os.path.normcase(os.path.realpath(expected)):
+                return self._record(op, "wrong_card", f"{self.root} is not the Steam profile for app {appid}")
+        elif identity_guid(self.root) != self.key:
             return self._record(op, "wrong_card", f"{self.root} is not the game {self.key}")
         try:
             self.client = http.Client(cfg["url"], cfg["token"], cfg["device"])
@@ -308,12 +323,16 @@ class Sync:
                 return from_block(cached, cached.get("source") or "server"), offline
             except StrategyError:
                 pass
-        spec = infer(self.root, manifest)
+        if steam_appid(self.key) is not None:
+            spec = from_block({"strategy": "steam-userdata"}, "configured")
+        else:
+            spec = infer(self.root, manifest)
         if not offline:
             try:
-                self.client.put_strategy(
-                    self.key, {**spec.as_json(), "inferred": True, "device": self.config["device"], "at": self.now()}
-                )
+                payload = {**spec.as_json(), "inferred": True, "device": self.config["device"], "at": self.now()}
+                if steam_appid(self.key) is not None:
+                    payload["syncEnabled"] = True
+                self.client.put_strategy(self.key, payload)
             except http.Offline:
                 offline = True
         return spec, offline
@@ -501,3 +520,12 @@ def push(paths: Paths, key: str, root: str, wait: float = 0) -> dict:
         return Sync(paths, key, root).push()
     finally:
         lock.release()
+
+
+def steam_appid(key: str):
+    match = STEAM_KEY_RE.match(key or "")
+    return int(match.group(1)) if match else None
+
+
+def steam_profile_root(steam_root: str, appid: int) -> str:
+    return os.path.join(steam_root, "steamapps", "compatdata", str(appid), "pfx", "drive_c", "users", "steamuser")

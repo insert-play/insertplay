@@ -464,11 +464,11 @@ Implemented in `src/flow.ts` (shortcuts, panel actions) and `src/remote-steam.ts
 
 ## Saves
 
-Save sync ([#63](https://github.com/insert-play/insertplay/issues/63)) keeps the latest save of each remote library game on the server, so the same game can be played on two devices. v1 covers non-Steam games of the library, by guid, whether installed from the library or played from a card with the same guid.
+Save sync ([#63](https://github.com/insert-play/insertplay/issues/63)) keeps the latest save of each selected game on the server. It covers non-Steam games of the library by guid and explicitly selected native Steam games by appid.
 
 ### Key
 
-A save is stored under a **key**: the game's lowercase guid today, `steam-<appid>` for Steam games later. Regex: `^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|steam-[0-9]{1,10})$`.
+A save is stored under a **key**: a lowercase game guid or `steam-<appid>` for a selected native Steam game. Regex: `^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|steam-[0-9]{1,10})$`.
 
 ### Server API
 
@@ -574,3 +574,13 @@ The plugin rewrites the wrapper and the module at load when their content change
 | `saves_retry_pending()` | The result records of the pending uploads it retried. |
 
 Result values: `uploaded`, `downloaded`, `unchanged`, `empty` (no save on either side), `conflict_uploaded`, `conflict_downloaded`, `offline`, `disabled`, `wrong_card`, `no_strategy`, `busy`, `error`. The settings `savesSync` (default off) and `savesBackup` (default on) are the panel's "Sincronizar saves" and "Guardar backup dos saves".
+
+### Native Steam games
+
+Native Steam games are separate from the remote-library download list and are opt-in one at a time. The panel lists only installed Steam appids whose `app_type` is a game (`1`), so Proton, runtimes and redistributables stay out. There is no global "all Steam games" switch. The selection itself is shared in the server's per-game `strategy.json` as `syncEnabled`, so enabling or disabling one device updates every device; each device keeps only a local cache. Existing strategy records without that field are left unchanged until an explicit toggle creates the shared setting.
+
+A selected game uses the existing save server key `steam-<appid>` and synchronizes the Proton Windows user profile at `steamapps/compatdata/<appid>/pfx/drive_c/users/steamuser`. Steam Cloud's separate `userdata/<account>/<appid>/remote`, registry-only data and saves outside this profile are not inferred. Per-device caches and temporary Proton directories stay excluded.
+
+Enabling a game writes the same `insertplay-run` wrapper into that native app's Steam launch options and immediately runs the first pull. With no server save, the current local or SD-card save is uploaded. With an existing server save, the normal first-sync policy is used: the server copy wins and the local loser is kept in backups when it fits, so a freshly installed profile cannot replace established progress. The panel shows the migration result and later lifecycle results.
+
+Portable saves and remote saves can run together. In `userdata` mode the Steam profile path itself is a link into the card; in `prefix` mode its parent prefix is the link. Remote save scanning resolves through that same logical path and writes to the card copy that the game uses. Portable migration/link maintenance and remote synchronization share the existing `steam-<appid>` `flock`: a busy operation defers safely rather than moving or replacing a profile mid-sync. Enabling, disabling or removing the launch hook never deletes the card copy or the server save.
