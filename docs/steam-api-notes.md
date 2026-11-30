@@ -245,6 +245,19 @@ So the stdlib download is not the bottleneck: what costs is the time per small f
 
 Screenshots of the running game: the plain `screenshot` captures Steam's CEF window, not the game. `XDG_RUNTIME_DIR=/run/user/1000 gamescopectl screenshot /tmp/x.png` (over SSH) captures what is on screen.
 
+## Remote-game compatibility (measured 2026-11-30, SteamOS 3.9.5 / Steam build 1794536281)
+
+The free Steam Deck was used for the mutation test with one disposable shortcut named `IP Teste Compatibilidade`; it was removed and the post-cleanup count was zero. The Steam Machine was read-only and had Forza Horizon 2 running, so no UI, restart or shortcut test was performed there.
+
+- Native overview fields are `steam_deck_compat_category` and `steam_machine_compat_category`; both are getters over the writable `steam_hw_compat_category_packed` field. The packed layout measured was Deck `(packed & 3)`, SteamOS `(packed >> 4 & 3)`, Machine `(packed >> 6 & 3)` and Steam Frame `(packed >> 8 & 3)`.
+- Category values measured on native games: `0` unknown, `1` unsupported, `2` playable, `3` verified/approved. Remote metadata intentionally has only `unknown`, `playable`, `approved`; unsupported is not exposed as a value.
+- Assigning packed `227` (`approved` on Deck/Machine and playable on SteamOS) to the test shortcut changed the getters and `BIsSteamDeckVerified` / `BIsSteamMachineCompatible` to true immediately, but Steam replaced the packed field with `0` on the next overview update/navigation. Re-applying it on a timer still did not show Steam's compatibility row on the non-Steam shortcut page. Therefore metadata alone cannot use Steam's native shortcut badge rendering safely.
+- Steam has collections `deck-games` and `machine-games`. On this Deck, the visible tab descriptor was `{id: "GreatOnDeck", collection: "deck-games"}`; the implementation maps the corresponding Machine tab as `GreatOnMachine`. The Machine has not had UI/tab verification because its game was running during the measurement session. The Deck's optimized collection did not include a shortcut merely because its native category field had been set; shortcuts need to be merged explicitly.
+- Native approved game pages show a green check on the compatibility information row; playable pages show an amber/yellow `!`. The plugin badge follows that check/`!` visual language, adds gray `?` for its distinct `unknown` state and is kept in the top-right of remote capsules so it does not cover Steam's bottom-right status controls or InsertPlay's left card badge.
+- Current platform is taken from `SteamClient.System.GetSystemInfo().eGamingDeviceType`: `544` on Jupiter/Steam Deck and `546` on Fremont/Steam Machine. `sOSVariantId` was `steamdeck` on both and is therefore not suitable for platform selection.
+
+Implementation consequence: compatibility badges are rendered by the existing single `steam-badges.tsx` observer, and approved remote appids are merged into Steam's own `deckGamesCollection` / `machineGamesCollection` through the existing fail-open `library-tabs.tsx` collection patch. No Steam store is mutated, and no user shortcut is renamed, hidden or deleted.
+
 ## Library tabs "Todos os jogos" / "Instalados" (issue #52, measured 2026-11-14, SteamOS 3.9.5, Decky v3.3.1)
 
 What `src/library-tabs.tsx` relies on. Measured on the Deck with a temporary build and `IP Teste Abas` / `IP Teste Coleção`, removed afterwards.
@@ -382,3 +395,15 @@ Two test shortcuts (`IP Teste Hook`: a mini card whose game is `sleep`, in a fol
   - Proton built the whole prefix around it (`version` 10.1000-105, `system.reg`, `user.reg`) and the game opened. The marker survived, after the game ran and after the kill;
   - a new prefix's `steamuser` has 3 symlinks: `My Documents → ./Documents`, `Application Data → ./AppData/Roaming`, `Local Settings/Application Data → ../AppData/Local`. A save snapshot must not follow symlinks, or every file would be counted twice.
   - So restoring a `proton-default` save before the first launch works.
+
+## Non-Steam ghost shortcuts (measured 2026-11-30, Steam Machine)
+
+The Steam Machine occasionally showed repeated remote-library games in the **Não Steam** tab, but the active Steam account's `shortcuts.vdf` contained no duplicate InsertPlay GUIDs: 27 InsertPlay shortcuts plus Google Chrome, all 27 InsertPlay entries had an icon path, and `registry_duplicates` found none.
+
+| State | Total shortcuts in `deckDesktopApps` | `display_status 11` | `display_status 14` |
+|---|---:|---:|---:|
+| Before test | 66 | 28 | 38 |
+| Remote Library disabled + Decky restarted | 66 | 28 | 38 |
+| Steam restarted | 28 | 28 | 0 |
+
+The 38 extra entries had no matching record or artwork files in `shortcuts.vdf`/the account's `grid`, while the 27 canonical InsertPlay shortcuts had all of those files. Disabling the InsertPlay Remote Library and restarting only Decky changed nothing; restarting Steam removed every extra entry. Their app IDs therefore belonged to stale overviews in Steam's in-memory app store/Non-Steam collection, not to duplicate shortcuts persisted or currently created by InsertPlay. The same symptom in Windows Steam is consistent with that client-side/account synchronization cache rather than the Decky backend. Remote Play was not involved in this measurement. The Remote Library URL/token was restored after the test.

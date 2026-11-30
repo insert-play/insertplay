@@ -67,7 +67,9 @@ Optional block, at the top level next to `shortcut`, that says which game and em
   "game": {
     "platform": "ps2",
     "emulator": "pcsx2",
-    "retroAchievements": { "gameId": 5613 }
+    "retroAchievements": { "gameId": 5613 },
+    "deckCompatibility": "approved",
+    "machineCompatibility": "approved"
   }
 }
 ```
@@ -78,8 +80,11 @@ Optional block, at the top level next to `shortcut`, that says which game and em
 | `game.emulator` | `duckstation`, `pcsx2`, `dolphin`, `cemu`, … Same format. |
 | `game.retroAchievements.gameId` | The game's ID on retroachievements.org: the number in `retroachievements.org/game/<id>`. A JSON integer greater than 0 (not a string). Only cards with it show achievements. |
 | `game.retroAchievements.subsetGameIds` | Optional list of the game's RA subsets, e.g. `[38093]` for New Super Mario Bros. Wii's "[Subset - Multiplayer]". Each one is shown in Steam as one more achievement set, after the base game, in this order and named after the subset ("Multiplayer"). Same format as `gameId`; up to 10. Ignored without `gameId`. |
+| `game.deckCompatibility` | Compatibility on Steam Deck: `unknown`, `playable` or `approved`. Missing or invalid becomes `unknown`. |
+| `game.machineCompatibility` | Compatibility on Steam Machine: the same three values and fallback. |
 
 - Keys are case-insensitive, as in `shortcut`.
+- Compatibility is additive in schema v1. In this release it is consumed only for shortcuts from the [remote library](remote-library.md): Steam Deck uses `deckCompatibility` and Steam Machine uses `machineCompatibility`. A physical-card-only shortcut is unchanged. A physical card with the same GUID as a remote game uses the remote shortcut metadata already on the device.
 - An invalid value is ignored without refusing the card: the shortcut still works, only that field is missing (`rpc current_cards` shows the block as the plugin read it).
 - For a game with subsets, `gameId` is the main game's ID and the subsets go in `subsetGameIds`. A subset is its own RA game whose page shows "Subset" in the title and whose `ParentGameID` is the main game; RA has no list from a game to its subsets, so they have to be named here. Whether the emulator unlocks a subset's achievements depends on the emulator and the subset type, not on the plugin.
 

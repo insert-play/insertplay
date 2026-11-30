@@ -48,6 +48,8 @@ import {
   appName,
   applyArtwork,
   currentSteamId,
+  currentCompatibilityPlatform,
+  CompatibilityPlatform,
   gameRunning,
   isHidden,
   isSteamGame,
@@ -67,7 +69,7 @@ import {
   waitForApp,
   waitForLibrary,
 } from "./steam";
-import { showBadges } from "./steam-badges";
+import { showBadges, showCompatibility } from "./steam-badges";
 import { setTabApps } from "./library-tabs";
 import {
   achievementsSession,
@@ -541,17 +543,34 @@ export function refreshTabs(): Promise<void> {
 async function readTabs(): Promise<void> {
   try {
     await waitForLibrary();
+    const platform = compatibilityPlatformValue;
+    if (!platform) void detectCompatibilityPlatform().then((found) => { if (found) void refreshTabs(); });
     const [cards, registry] = await Promise.all([presentCards(), loadRegistry()]);
     const present = new Set(cards.map((c) => c.guid).filter(Boolean));
     const installedRemote = new Set((libraryGames ?? []).filter((g) => g.state === "installed").map((g) => g.id));
     const all = new Set<number>();
     const installed = new Set<number>();
+    const approved = new Set<number>();
     for (const [guid, record] of Object.entries(registry)) {
       if (!record?.appid || !shortcutExists(record.appid)) continue;
       all.add(record.appid);
       if (present.has(guid) || installedRemote.has(guid)) installed.add(record.appid);
     }
-    setTabApps({ all: [...all], installed: [...installed] });
+    for (const game of libraryGames ?? []) {
+      const appid = libraryApps.get(game.id);
+      const compatibility = platform === "deck"
+        ? game.shortcut.game?.deckCompatibility
+        : platform === "machine"
+          ? game.shortcut.game?.machineCompatibility
+          : undefined;
+      if (appid !== undefined && compatibility === "approved") approved.add(appid);
+    }
+    setTabApps({
+      all: [...all],
+      installed: [...installed],
+      approved: [...approved],
+      approvedTab: platform === "deck" ? "GreatOnDeck" : platform === "machine" ? "GreatOnMachine" : null,
+    });
     lastTabsError = "";
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
@@ -797,12 +816,37 @@ let libraryGames: RemoteGame[] | null = null;
 const libraryApps = new Map<string, number>();
 const libraryApplied = new Map<string, string>();
 let libraryCardGuids = new Set<string>();
+let compatibilityPlatformValue: CompatibilityPlatform | null = null;
+let compatibilityPlatformError = "";
+let compatibilityPlatformDetection: Promise<CompatibilityPlatform | null> | null = null;
 const lastStates = new Map<string, RemoteGame["state"]>();
 const libraryListeners = new Set<() => void>();
+let lastCompatibilityBadgeKey = "";
 export const remoteLibraryGames = (): RemoteGame[] | null => libraryGames;
 export function onRemoteLibraryChange(callback: () => void): () => void {
   libraryListeners.add(callback);
   return () => void libraryListeners.delete(callback);
+}
+
+async function detectCompatibilityPlatform(): Promise<CompatibilityPlatform | null> {
+  if (compatibilityPlatformValue) return compatibilityPlatformValue;
+  if (!compatibilityPlatformDetection) {
+    compatibilityPlatformDetection = (async () => {
+      try {
+        compatibilityPlatformValue = await currentCompatibilityPlatform();
+        compatibilityPlatformError = "";
+        return compatibilityPlatformValue;
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        if (detail !== compatibilityPlatformError) {
+          compatibilityPlatformError = detail;
+          await logAdd("error", `compatibility platform: ${detail}`).catch(() => undefined);
+        }
+        return null;
+      }
+    })();
+  }
+  return compatibilityPlatformDetection;
 }
 
 function displayOf(game: RemoteGame): RemoteDisplay {
@@ -822,8 +866,37 @@ function publishLibrary(): void {
     display.set(appid, displayOf(game));
   }
   setRemoteDisplay(libraryApps.values(), display, remoteUninstallableAppids(libraryGames ?? [], libraryApps, libraryCardGuids));
+  refreshCompatibilityBadges();
   libraryListeners.forEach((callback) => callback());
 }
+
+/** Replays compatibility after a Steam library route remount. The source of truth is the
+ * current remote snapshot, so a route does not depend on the timing of the backend refresh. */
+export function refreshCompatibilityBadges(): void {
+  if (!compatibilityPlatformValue) {
+    void detectCompatibilityPlatform().then((platform) => {
+      if (platform) {
+        refreshCompatibilityBadges();
+        void refreshTabs();
+      }
+    });
+    return;
+  }
+  const badges = (libraryGames ?? []).flatMap((game) => {
+    const appid = libraryApps.get(game.id);
+    const state = compatibilityPlatformValue === "deck"
+      ? game.shortcut.game?.deckCompatibility
+      : game.shortcut.game?.machineCompatibility;
+    return appid !== undefined && state ? [[appid, state] as const] : [];
+  });
+  const key = `${compatibilityPlatformValue}:${badges.length}`;
+  if (badges.length > 0 && key !== lastCompatibilityBadgeKey) {
+    lastCompatibilityBadgeKey = key;
+    void logAdd("compatibility", `${compatibilityPlatformValue}: ${badges.length} remote badge(s)`).catch(() => undefined);
+  }
+  showCompatibility(badges, compatibilityPlatformValue);
+}
+
 function announceLibrary(games: RemoteGame[], first: boolean): void {
   for (const game of games) {
     const before = lastStates.get(game.id);
@@ -881,6 +954,14 @@ let lastMissingSync = 0;
 async function readLibrary(shortcuts: boolean): Promise<void> {
   const result = await remoteGames();
   if (!result || !result.ok) return;
+  // Hardware detection may be slow while Steam starts. Do not hold the remote game list or
+  // its shortcuts behind it; a successful later probe republishes badges and approved tabs.
+  void detectCompatibilityPlatform().then((platform) => {
+    if (platform) {
+      refreshCompatibilityBadges();
+      void refreshTabs();
+    }
+  });
   const first = libraryGames === null;
   libraryGames = result.games;
   const missing = result.games.some((g) => !libraryApps.has(g.id)) && Date.now() - lastMissingSync > MISSING_RETRY_MS;
@@ -889,8 +970,12 @@ async function readLibrary(shortcuts: boolean): Promise<void> {
     await enqueue(() => syncLibraryShortcuts(result.games));
   }
   announceLibrary(result.games, first);
-  publishLibrary();
-  const tabsKey = `${[...libraryApps.values()].join(",")}|${result.games.filter((g) => g.state === "installed").map((g) => g.id).join(",")}`;
+  const compatibilityKey = compatibilityPlatformValue === "deck"
+    ? result.games.map((g) => `${g.id}:${g.shortcut.game?.deckCompatibility ?? "unknown"}`).join(",")
+    : compatibilityPlatformValue === "machine"
+      ? result.games.map((g) => `${g.id}:${g.shortcut.game?.machineCompatibility ?? "unknown"}`).join(",")
+      : "unknown-platform";
+  const tabsKey = `${[...libraryApps.values()].join(",")}|${result.games.filter((g) => g.state === "installed").map((g) => g.id).join(",")}|${compatibilityKey}`;
   if (shortcuts || tabsKey !== lastTabsKey) {
     lastTabsKey = tabsKey;
     void refreshTabs();

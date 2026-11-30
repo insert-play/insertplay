@@ -18,10 +18,16 @@
 declare const DFL: any;
 
 const CLASS = "insertplay-badge";
+const COMPAT_CLASS = "insertplay-compatibility-badge";
 const STYLE_ID = "insertplay-badge-style";
 const CAPSULES = 'div[role="gridcell"], div[role="listitem"]';
 
+export type Compatibility = "unknown" | "playable" | "approved";
+export type CompatibilityPlatform = "deck" | "machine";
+
 let appids = new Set<string>();
+let compatibility = new Map<string, Compatibility>();
+let compatibilityPlatform: CompatibilityPlatform | null = null;
 let doc: Document | null = null;
 let observer: MutationObserver | null = null;
 let frame = 0;
@@ -37,6 +43,21 @@ const ICON =
   '<path fill="currentColor" d="M9 2h8.5A2.5 2.5 0 0 1 20 4.5v15a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 19.5V7z"/>' +
   '<path fill="rgba(0,0,0,.55)" d="M9.5 4.5h1.5v4H9.5zM12 4.5h1.5v4H12zM14.5 4.5H16v4h-1.5zM17 4.5h1.2v4H17z"/>' +
   "</svg>";
+
+const COMPAT_ICONS: Record<Compatibility, string> = {
+  approved:
+    '<svg class="insertplay-compat-state" viewBox="0 0 20 20" aria-hidden="true" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M10 19C14.9706 19 19 14.9706 19 10C19 5.02944 14.9706 1 10 1C5.02944 1 1 5.02944 1 10C1 14.9706 5.02944 19 10 19ZM8.33342 11.9222L14.4945 5.76667L16.4556 7.72779L8.33342 15.8556L3.26675 10.7833L5.22786 8.82223L8.33342 11.9222Z" fill="currentColor"/></svg>',
+  playable:
+    '<svg class="insertplay-compat-state" viewBox="0 0 20 20" aria-hidden="true" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M10 19C14.9706 19 19 14.9706 19 10C19 5.02944 14.9706 1 10 1C5.02944 1 1 5.02944 1 10C1 14.9706 5.02944 19 10 19ZM8.61079 9.44444V15H11.3886V9.44444H8.61079ZM9.07372 8.05245C9.34781 8.23558 9.67004 8.33333 9.99967 8.33333C10.4417 8.33333 10.8656 8.15774 11.1782 7.84518C11.4907 7.53262 11.6663 7.10869 11.6663 6.66667C11.6663 6.33703 11.5686 6.0148 11.3855 5.74072C11.2023 5.46663 10.942 5.25301 10.6375 5.12687C10.3329 5.00072 9.99783 4.96771 9.67452 5.03202C9.35122 5.09633 9.05425 5.25507 8.82116 5.48815C8.58808 5.72124 8.42934 6.01821 8.36503 6.34152C8.30072 6.66482 8.33373 6.99993 8.45988 7.30447C8.58602 7.60902 8.79964 7.86931 9.07372 8.05245Z" fill="currentColor"/></svg>',
+  unknown:
+    '<svg class="insertplay-compat-state" viewBox="0 0 20 20" aria-hidden="true" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M10 19C14.9706 19 19 14.9706 19 10C19 5.02944 14.9706 1 10 1C5.02944 1 1 5.02944 1 10C1 14.9706 5.02944 19 10 19ZM6.9 7.4a3.1 3.1 0 1 1 4.2 2.9c-.85.35-1.1.8-1.1 1.7H8.3c0-1.55.55-2.55 1.8-3.1a1.35 1.35 0 1 0-1.45-2.2c-.24.22-.4.55-.42.7H6.9Zm1.45 6.45h2.1v2.1h-2.1v-2.1Z" fill="currentColor"/></svg>',
+};
+
+/** Device symbols measured in Steam's native optimized-games capsule marker. */
+const DEVICE_ICONS: Record<CompatibilityPlatform, string> = {
+  deck: '<svg class="insertplay-compat-device" viewBox="0 0 20 20" aria-hidden="true" fill="none"><path opacity=".9" fill-rule="evenodd" clip-rule="evenodd" d="M7.77715 4.30197C10.9241 4.30197 13.4752 6.85305 13.4752 9.99997C13.4752 13.1469 10.9241 15.698 7.77715 15.698V18.8889C12.6864 18.8889 16.666 14.9092 16.666 9.99997C16.666 5.09078 12.6864 1.11108 7.77715 1.11108V4.30197ZM7.77756 13.8889C9.92533 13.8889 11.6664 12.1477 11.6664 9.99997C11.6664 7.8522 9.92533 6.11108 7.77756 6.11108C5.62979 6.11108 3.88867 7.8522 3.88867 9.99997C3.88867 12.1477 5.62979 13.8889 7.77756 13.8889Z" fill="currentColor"/></svg>',
+  machine: '<svg class="insertplay-compat-device" viewBox="0 0 20 20" aria-hidden="true" fill="none"><path opacity=".9" fill-rule="evenodd" clip-rule="evenodd" d="M12.9072 9.9993C12.9072 8.39355 11.6052 7.0918 9.99936 7.0918C8.39358 7.09184 7.09186 8.39358 7.0918 9.9993C7.0918 11.555 8.31347 12.8254 9.84978 12.9034L9.99936 12.9072C11.5551 12.9072 12.8256 11.6852 12.9034 10.1489L12.9072 9.9993Z" fill="currentColor"/><path opacity=".9" fill-rule="evenodd" clip-rule="evenodd" d="M16.7002 3C16.8658 3.00006 16.9999 3.13429 17 3.2998V16.7002C16.9999 16.8658 16.8658 16.9999 16.7002 17H3.2998C3.13431 16.9999 3.0001 16.8657 3 16.7002V3.2998C3.00014 3.13435 3.13435 3.00014 3.2998 3H16.7002ZM10 5.51953C7.52551 5.51953 5.51953 7.52551 5.51953 10C5.51953 12.4745 7.52551 14.4805 10 14.4805C12.4745 14.4805 14.4805 12.4745 14.4805 10C14.4805 7.52551 12.4745 5.51953 10 5.51953Z" fill="currentColor"/></svg>',
+};
 
 function bigPictureDocument(): Document | null {
   try {
@@ -85,14 +106,21 @@ function insertStyle(d: Document): void {
     color:#e9e9e9;z-index:9999;pointer-events:none;line-height:0}
     .${CLASS}[data-pos="bottom"]{bottom:6px}
     .${CLASS}[data-pos="top"]{top:6px}
-    .${CLASS} svg{width:clamp(20px,1.6vw,32px);height:clamp(20px,1.6vw,32px)}`;
+    .${CLASS} svg{width:clamp(20px,1.6vw,32px);height:clamp(20px,1.6vw,32px)}
+    .${COMPAT_CLASS}{display:flex;align-items:center;flex:none;position:absolute;right:6px;bottom:6px;width:max-content;padding:2px;
+      border-radius:20px;background:rgba(0,0,0,.7);color:#dcdedf;z-index:9999;pointer-events:none;line-height:0}
+    .${COMPAT_CLASS}[data-state="approved"] .insertplay-compat-state{color:#59bf40}
+    .${COMPAT_CLASS}[data-state="playable"] .insertplay-compat-state{color:#ffc82c}
+    .${COMPAT_CLASS}[data-state="unknown"] .insertplay-compat-state{color:#dcdedf}
+    .${COMPAT_CLASS} .insertplay-compat-device,.${COMPAT_CLASS} .insertplay-compat-state{width:20px;height:20px}`;
   d.head?.appendChild(style);
 }
 
 /** One pass over the visible cards. Returns how many badges are in the document. */
 function markAll(d: Document): number {
   const badges: HTMLElement[] = [];
-  for (const capsule of Array.from(d.querySelectorAll(CAPSULES))) {
+  const capsules = Array.from(d.querySelectorAll(CAPSULES));
+  for (const capsule of capsules) {
     const appid = appidOf(capsule);
     const existing = capsule.querySelector<HTMLElement>(`.${CLASS}`);
     if (!appid || !appids.has(appid)) {
@@ -104,14 +132,11 @@ function markAll(d: Document): number {
     // past the visible area, while the capsule stays fully in view.
     const img = capsule.querySelector("img");
     const target = (img?.parentElement ?? capsule) as HTMLElement;
-    if (existing) {
-      // Steam reuses cards when scrolling: the badge may be in the wrong place
-      if (existing.parentElement === target && existing.dataset.appid === appid) {
-        badges.push(existing);
-        continue;
-      }
-      existing.remove();
+    if (existing && existing.parentElement === target && existing.dataset.appid === appid) {
+      badges.push(existing);
+      continue;
     }
+    existing?.remove();
     if (getComputedStyle(target).position === "static") target.style.position = "relative";
     const badge = d.createElement("div");
     badge.className = CLASS;
@@ -120,6 +145,41 @@ function markAll(d: Document): number {
     badge.innerHTML = ICON;
     target.appendChild(badge);
     badges.push(badge);
+  }
+
+  let compatibilityCount = 0;
+  const names: Record<Compatibility, string> = {
+    approved: "aprovado",
+    playable: "jogável",
+    unknown: "desconhecido",
+  };
+  for (const capsule of capsules) {
+    const appid = appidOf(capsule);
+    const existing = capsule.querySelector<HTMLElement>(`.${COMPAT_CLASS}`);
+    const state = appid ? compatibility.get(appid) : undefined;
+    const selected = capsule.matches(".gpfocuswithin") || Boolean(capsule.querySelector(".gpfocuswithin"));
+    if (!appid || !state || !selected) {
+      existing?.remove();
+      continue;
+    }
+    const img = capsule.querySelector("img");
+    const target = (img?.parentElement ?? capsule) as HTMLElement;
+    if (existing && existing.parentElement === target && existing.dataset.appid === appid && existing.dataset.state === state) {
+      compatibilityCount += 1;
+      continue;
+    }
+    existing?.remove();
+    if (getComputedStyle(target).position === "static") target.style.position = "relative";
+    const badge = d.createElement("div");
+    badge.className = COMPAT_CLASS;
+    badge.dataset.appid = appid;
+    badge.dataset.state = state;
+    badge.dataset.platform = compatibilityPlatform ?? "deck";
+    badge.title = `Compatibilidade com Steam ${compatibilityPlatform === "machine" ? "Machine" : "Deck"}: ${names[state]}`;
+    badge.setAttribute("aria-label", badge.title);
+    badge.innerHTML = DEVICE_ICONS[compatibilityPlatform ?? "deck"] + COMPAT_ICONS[state];
+    target.appendChild(badge);
+    compatibilityCount += 1;
   }
   // Geometry only after all writes: interleaving "insert badge / read rect" forces
   // a layout recalculation per badge. That is what froze the Steam Machine.
@@ -143,7 +203,7 @@ function markAll(d: Document): number {
   }
   // bottom corner clipped (home screen): the badge moves up to the top corner
   for (const [badge, pos] of positions) if (badge.dataset.pos !== pos) badge.dataset.pos = pos;
-  return badges.length;
+  return badges.length + compatibilityCount;
 }
 
 function attach(d: Document): void {
@@ -163,7 +223,7 @@ function attach(d: Document): void {
       }
     });
   });
-  observer.observe(d.body, { childList: true, subtree: true });
+  observer.observe(d.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
 }
 
 function detach(): void {
@@ -172,7 +232,7 @@ function detach(): void {
   if (frame) cancelAnimationFrame(frame);
   frame = 0;
   try {
-    doc?.querySelectorAll(`.${CLASS}`).forEach((b) => b.remove());
+    doc?.querySelectorAll(`.${CLASS}, .${COMPAT_CLASS}`).forEach((b) => b.remove());
     doc?.getElementById(STYLE_ID)?.remove();
   } catch {
     // the window may already be closed
@@ -224,6 +284,15 @@ export function showBadges(ids?: Iterable<number>): number {
   return draw();
 }
 
+/** Replaces the compatibility states shown on remote-library shortcuts. */
+export function showCompatibility(entries: Iterable<readonly [number, Compatibility]>, platform: CompatibilityPlatform): number {
+  if (stopped) return 0;
+  compatibility = new Map(Array.from(entries, ([appid, state]) => [String(appid), state]));
+  compatibilityPlatform = platform;
+  retries = 0;
+  return draw();
+}
+
 /** Removes badges, style and observer. Without this, the observer and style survive a
  *  plugin reload in the library document. */
 export function stopBadges(): void {
@@ -232,4 +301,6 @@ export function stopBadges(): void {
   retry = null;
   detach();
   appids = new Set();
+  compatibility = new Map();
+  compatibilityPlatform = null;
 }

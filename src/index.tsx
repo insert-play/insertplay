@@ -12,6 +12,7 @@ import {
   onSteamLibrariesChanged,
   portableTick,
   reconcile,
+  refreshCompatibilityBadges,
   refreshLibrary,
   remoteSteamHandlers,
   startLibrary,
@@ -49,6 +50,7 @@ export default definePlugin(() => {
   installLibraryTabs();
   const libraryPatch = routerHook.addPatch("/library", (tree: unknown) => {
     showBadges();
+    refreshCompatibilityBadges();
     return patchLibraryTabs(tree);
   });
   const portableTimer = setInterval(() => void portableTick(), PORTABLE_TICK_MS);

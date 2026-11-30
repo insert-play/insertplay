@@ -35,7 +35,7 @@ def manifest(name, artwork=None, **extra):
 def write(path, content):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     mode = "wb" if isinstance(content, bytes) else "w"
-    with open(path, mode) as f:
+    with open(path, mode, **({} if mode == "wb" else {"encoding": "utf-8"})) as f:
         f.write(content)
 
 
@@ -72,7 +72,12 @@ def read_json(path):
 def test_index_and_file_list(lib, out):
     make_game(lib, "test-drive-6", GUID_A, "Test Drive 6",
               artwork={"capsule": "{SD_ROOT}/art/cover.png", "hero": "/abs/hero.png", "logo": "../x.png"},
-              game={"platform": "ps1", "emulator": "duckstation"},
+              game={
+                  "platform": "ps1",
+                  "emulator": "duckstation",
+                  "deckCompatibility": "approved",
+                  "machineCompatibility": "playable",
+              },
               files={
                   "insertplay-start.sh": "#!/bin/bash\necho hi\n",
                   "duckstation/DuckStation.AppImage": b"\x7fELF\x02\x01" + b"\0" * 100,
@@ -97,7 +102,12 @@ def test_index_and_file_list(lib, out):
     assert game["name"] == "Test Drive 6"
     assert game["files"] == f"lists/{guid}.json"
     assert game["manifest"] == manifest("Test Drive 6", game["manifest"]["shortcut"]["artwork"],
-                                        game={"platform": "ps1", "emulator": "duckstation"})
+                                        game={
+                                            "platform": "ps1",
+                                            "emulator": "duckstation",
+                                            "deckCompatibility": "approved",
+                                            "machineCompatibility": "playable",
+                                        })
     assert game["manifest"]["shortcut"]["artwork"]["capsule"] == "{SD_ROOT}/art/cover.png"
 
     list_path = os.path.join(out, "lists", f"{guid}.json")

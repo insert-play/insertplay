@@ -162,6 +162,29 @@ export function onSteamAccountChanged(callback: (steamid: string) => void): () =
   return () => clearInterval(timer);
 }
 
+export type CompatibilityPlatform = "deck" | "machine";
+
+// Measured 2026-11-30 through SteamClient.System.GetSystemInfo on SteamOS 3.9.5:
+// Jupiter (Steam Deck) reports 544; Fremont (Steam Machine) reports 546.
+let compatibilityPlatform: Promise<CompatibilityPlatform> | null = null;
+export function currentCompatibilityPlatform(): Promise<CompatibilityPlatform> {
+  if (!compatibilityPlatform) {
+    compatibilityPlatform = (async () => {
+      const getInfo = method(client()?.System, "GetSystemInfo", "SteamClient.System.GetSystemInfo");
+      const info = await Promise.race([
+        getInfo(),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("GetSystemInfo timed out")), 3000)),
+      ]);
+      if (Number(info?.eGamingDeviceType) === 544) return "deck";
+      if (Number(info?.eGamingDeviceType) === 546) return "machine";
+      throw new Error(`unsupported gaming device type: ${String(info?.eGamingDeviceType)}`);
+    })().catch((err) => {
+      compatibilityPlatform = null;
+      throw err;
+    });
+  }
+  return compatibilityPlatform;
+}
 export interface SteamLibrary {
   path: string;
   mounted: boolean;

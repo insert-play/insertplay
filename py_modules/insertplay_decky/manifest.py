@@ -89,6 +89,14 @@ def _game_id(value):
     return value
 
 
+COMPATIBILITY_VALUES = ("unknown", "playable", "approved")
+
+
+def _compatibility(value):
+    """Compatibility value authored by the game owner; bad/old metadata is unknown."""
+    return value if isinstance(value, str) and value in COMPATIBILITY_VALUES else "unknown"
+
+
 # Subsets per card: more than this is surely a mistake, and each one is one RA request.
 MAX_SUBSETS = 10
 
@@ -126,6 +134,8 @@ def read_game(data: dict):
         "platform": _slug(_get(game, "platform")),
         "emulator": _slug(_get(game, "emulator")),
         "retroAchievements": achievements,
+        "deckCompatibility": _compatibility(_get(game, "deckCompatibility")),
+        "machineCompatibility": _compatibility(_get(game, "machineCompatibility")),
     }
 
 

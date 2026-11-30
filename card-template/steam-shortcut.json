@@ -18,6 +18,8 @@
 	"game": {
 		"platform": "ps1",
 		"emulator": "duckstation",
-		"retroAchievements": { "gameId": 0 }
+		"retroAchievements": { "gameId": 0 },
+		"deckCompatibility": "unknown",
+		"machineCompatibility": "unknown"
 	}
 }

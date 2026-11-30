@@ -28,7 +28,12 @@ MANIFEST = {
         "launch": {"exe": "/bin/bash", "args": '"{SD_ROOT}/insertplay-start.sh"', "startDir": "{SD_ROOT}"},
         "artwork": {"capsule": "steam-artwork/capsule.png"},
     },
-    "game": {"platform": "ps1", "emulator": "duckstation"},
+    "game": {
+        "platform": "ps1",
+        "emulator": "duckstation",
+        "deckCompatibility": "approved",
+        "machineCompatibility": "playable",
+    },
 }
 
 
@@ -256,6 +261,8 @@ def test_install_downloads_verifies_and_installs(env, server):
         assert st["shortcut"]["startDir"] == root
         assert st["shortcut"]["artwork"]["capsule"].endswith(f"artwork/{GID}/capsule.png")
         assert st["shortcut"]["game"]["platform"] == "ps1"
+        assert st["shortcut"]["game"]["deckCompatibility"] == "approved"
+        assert st["shortcut"]["game"]["machineCompatibility"] == "playable"
         assert lib.artwork_base64(GID, "capsule")
         assert lib.artwork_base64("../x", "capsule") == "" and lib.artwork_base64(GID, "evil") == ""
 

@@ -110,6 +110,8 @@ def test_packed_game_installs_part_by_part(env, server, tmp_path, compression):
     try:
         st = status(lib)
         assert st["state"] == "not_installed" and st["bytesTotal"] == meta["extractedSize"]
+        assert st["shortcut"]["game"]["deckCompatibility"] == "approved"
+        assert st["shortcut"]["game"]["machineCompatibility"] == "playable"
         assert lib.install(GID)["ok"]
         st = wait_state(lib, ("installed", "error"))
         assert st["state"] == "installed", st
