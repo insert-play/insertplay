@@ -21,7 +21,12 @@ export interface CardGame {
   emulator: string | null;
   /** `subsetGameIds`: RA subsets shown as more achievement sets (issue #30), only when present. */
   retroAchievements: { gameId: number; subsetGameIds?: number[] } | null;
+  /** Steam's native compatibility states, authored in the remote game's manifest. */
+  deckCompatibility: Compatibility;
+  machineCompatibility: Compatibility;
 }
+
+export type Compatibility = "unknown" | "playable" | "approved";
 
 export interface RegistryRecord {
   appid: number;

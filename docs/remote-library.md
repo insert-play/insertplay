@@ -162,9 +162,13 @@ The guids, sizes and hashes above are illustrative, not the real test games of [
 | `games[].files` | URL of the file list, relative to the base URL. |
 | `games[].filesSha256` | sha256 of the file list's bytes as served. The client checks it after download. |
 | `games[].manifest` | The game's `steam-shortcut.json`, as is (`shortcut`, `game` and any other key). |
+| `games[].manifest.game.deckCompatibility` | Optional `unknown`, `playable` or `approved` for Steam Deck. Missing/invalid is normalized to `unknown`. |
+| `games[].manifest.game.machineCompatibility` | Optional `unknown`, `playable` or `approved` for Steam Machine. Missing/invalid is normalized to `unknown`. |
 | `games[].artwork` | Resolved artwork, per kind (`icon`, `capsule`, `horizontal`, `hero`, `logo`): `path` relative to the game folder, `size`, `sha256`. Kinds without a file are absent. The same files are also in the file list. |
 
 All sizes are JSON integers in bytes; all sha256 values are 64 lowercase hex digits.
+
+The two compatibility values live in the game manifest rather than in a second server file or a per-device cache. The indexer copies the manifest unchanged in both loose and packed games, and the client normalizes it in the `shortcut.game` returned by `remote_games`. This is additive to index v1, so old clients ignore the fields. On Deck, the plugin draws the compatibility badge from `deckCompatibility`; on Steam Machine, it uses `machineCompatibility`. Only `approved` games are merged into Steam's native **Great on Deck** / **Great on Machine** tab; `playable` and `unknown` remain in the normal library tabs.
 
 What the client checks in the index, besides `schemaVersion`:
 

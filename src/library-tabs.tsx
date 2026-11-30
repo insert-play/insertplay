@@ -36,19 +36,24 @@ const collections = (): any => (typeof collectionStore === "undefined" ? null : 
 export interface TabApps {
   all: number[];
   installed: number[];
+  approved: number[];
+  approvedTab: "GreatOnDeck" | "GreatOnMachine" | null;
 }
 
-let members: TabApps = { all: [], installed: [] };
+let members: TabApps = { all: [], installed: [], approved: [], approvedTab: null };
 let active = false;
 
 /** Our collections (one per tab) and the Steam collections they were last built from. */
 let mineAll: any = null;
 let mineLocal: any = null;
+let mineApproved: any = null;
 let srcAll: any = null;
 let srcLocal: any = null;
+let srcApproved: any = null;
 /** What was last given to `SetApps`, to skip a write that changes nothing. */
 let appliedAll = "";
 let appliedLocal = "";
+let appliedApproved = "";
 
 let syncScheduled = false;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -142,28 +147,56 @@ function syncUnsafe(): void {
   const installed = shown(members.installed);
   const ids = merged(all, [...shown(members.all), ...installed]);
   const localIds = merged(local, installed);
+  const approvedSource = members.approvedTab === "GreatOnDeck"
+    ? store.deckGamesCollection
+    : members.approvedTab === "GreatOnMachine"
+      ? store.machineGamesCollection
+      : null;
+  let approved: any = mineApproved;
+  let approvedIds: number[] = [];
+  if (members.approvedTab) {
+    if (!Array.isArray(approvedSource?.m_rgApps)) throw new Error("Steam approved collection not found");
+    const approvedFresh = !approved || srcApproved?.id !== approvedSource.id;
+    if (approvedFresh) {
+      const Collection = Object.getPrototypeOf(approvedSource)?.constructor;
+      if (typeof Collection !== "function") throw new Error("approved collection class not found");
+      approved = new Collection(approvedSource.id, approvedSource.displayName);
+    }
+    approvedIds = merged(approvedSource, shown(members.approved));
+    const keyApproved = approvedIds.join(",");
+    if (approvedFresh || keyApproved !== appliedApproved) approved.SetApps(approvedIds);
+    appliedApproved = keyApproved;
+  }
   const keyAll = ids.join(",");
   const keyLocal = localIds.join(",");
   if (fresh || keyAll !== appliedAll) a.SetApps(ids);
   if (fresh || keyLocal !== appliedLocal) l.SetApps(localIds);
   mineAll = a;
   mineLocal = l;
+  mineApproved = approved;
   appliedAll = keyAll;
   appliedLocal = keyLocal;
   srcAll = all;
   srcLocal = local;
+  srcApproved = approvedSource;
 }
 
 /** Inside the render of the tabs component: READS only. Swaps the collection of the two tabs. */
 function patchTabs(out: any): void {
   if (!active) return;
   const store = collections();
-  if (!mineAll || store?.allGamesCollection !== srcAll || store?.localGamesCollection !== srcLocal) scheduleSync();
+  const approvedSource = members.approvedTab === "GreatOnDeck"
+    ? store?.deckGamesCollection
+    : members.approvedTab === "GreatOnMachine"
+      ? store?.machineGamesCollection
+      : null;
+  if (!mineAll || store?.allGamesCollection !== srcAll || store?.localGamesCollection !== srcLocal || approvedSource !== srcApproved) scheduleSync();
   // set together, only by a sync that fully succeeded
   if (!mineAll || !srcAll) return;
   const el = findInReactTree(out, (x: any) => Array.isArray(x?.props?.tabs));
   if (!el) throw new Error("tabs element not found");
   const swap: Record<string, any> = { AllGames: mineAll, Installed: mineLocal };
+  if (members.approvedTab && mineApproved) swap[members.approvedTab] = mineApproved;
   el.props.tabs = el.props.tabs.map((tab: any) => {
     const mine = tab && swap[tab.id];
     const inner = tab?.content?.props?.children;
@@ -288,9 +321,9 @@ export function stopLibraryTabs(): void {
   active = false;
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = null;
-  mineAll = mineLocal = srcAll = srcLocal = null;
-  appliedAll = appliedLocal = "";
-  members = { all: [], installed: [] };
+  mineAll = mineLocal = mineApproved = srcAll = srcLocal = srcApproved = null;
+  appliedAll = appliedLocal = appliedApproved = "";
+  members = { all: [], installed: [], approved: [], approvedTab: null };
   memoCache.clear();
   routeCache.clear();
 }

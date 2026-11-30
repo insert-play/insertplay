@@ -163,13 +163,41 @@ def test_load_card_without_game_block(tmp_path):
 def test_load_card_reads_game_block(tmp_path):
     manifest = {**MANIFEST, "game": {"platform": "PS2", "emulator": "pcsx2", "retroAchievements": {"gameId": 5613}}}
     game = load_card(str(make_card(tmp_path, manifest=manifest)))["game"]
-    assert game == {"platform": "ps2", "emulator": "pcsx2", "retroAchievements": {"gameId": 5613}}
+    assert game == {
+        "platform": "ps2",
+        "emulator": "pcsx2",
+        "retroAchievements": {"gameId": 5613},
+        "deckCompatibility": "unknown",
+        "machineCompatibility": "unknown",
+    }
 
 
 def test_load_card_game_block_keys_are_case_insensitive(tmp_path):
     manifest = {**MANIFEST, "Game": {"Platform": "ps1", "RetroAchievements": {"GameID": 11361}}}
     game = load_card(str(make_card(tmp_path, manifest=manifest)))["game"]
-    assert game == {"platform": "ps1", "emulator": None, "retroAchievements": {"gameId": 11361}}
+    assert game == {
+        "platform": "ps1",
+        "emulator": None,
+        "retroAchievements": {"gameId": 11361},
+        "deckCompatibility": "unknown",
+        "machineCompatibility": "unknown",
+    }
+
+
+@pytest.mark.parametrize("value", ["unknown", "playable", "approved"])
+def test_load_card_reads_compatibility(value, tmp_path):
+    manifest = {**MANIFEST, "game": {"deckCompatibility": value, "machineCompatibility": value}}
+    game = load_card(str(make_card(tmp_path, manifest=manifest)))["game"]
+    assert game["deckCompatibility"] == value
+    assert game["machineCompatibility"] == value
+
+
+@pytest.mark.parametrize("value", [None, "aproved", "Approved", 1, True, [], {}])
+def test_load_card_invalid_compatibility_becomes_unknown(value, tmp_path):
+    manifest = {**MANIFEST, "Game": {"DeckCompatibility": value, "MachineCompatibility": value}}
+    game = load_card(str(make_card(tmp_path, manifest=manifest)))["game"]
+    assert game["deckCompatibility"] == "unknown"
+    assert game["machineCompatibility"] == "unknown"
 
 
 def test_load_card_reads_ra_subsets_in_order(tmp_path):
@@ -212,7 +240,13 @@ def test_load_card_invalid_game_id_has_no_achievements(tmp_path, game_id):
 def test_load_card_invalid_game_values_become_none(tmp_path, game):
     card = load_card(str(make_card(tmp_path, manifest={**MANIFEST, "game": game})))
     if isinstance(game, dict):
-        assert card["game"] == {"platform": None, "emulator": None, "retroAchievements": None}
+        assert card["game"] == {
+            "platform": None,
+            "emulator": None,
+            "retroAchievements": None,
+            "deckCompatibility": "unknown",
+            "machineCompatibility": "unknown",
+        }
     else:
         assert card["game"] is None
 
