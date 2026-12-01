@@ -969,6 +969,10 @@ async function readLibrary(shortcuts: boolean): Promise<void> {
     lastMissingSync = Date.now();
     await enqueue(() => syncLibraryShortcuts(result.games));
   }
+  // A backend refresh is the source of truth even when it did not create shortcuts. Without
+  // this publish, startup left Steam's shortcut defaults intact (`installed=true`, "Jogar")
+  // and the panel's subscribers kept their previous snapshot.
+  publishLibrary();
   announceLibrary(result.games, first);
   const compatibilityKey = compatibilityPlatformValue === "deck"
     ? result.games.map((g) => `${g.id}:${g.shortcut.game?.deckCompatibility ?? "unknown"}`).join(",")
