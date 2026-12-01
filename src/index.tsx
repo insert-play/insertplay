@@ -25,6 +25,7 @@ import { installRemoteSteam, stopRemoteSteam } from "./remote-steam";
 import { notifyNewerPackage } from "./selfupdate";
 import { onAppLifetime, onInstallFoldersChanged, onSteamAccountChanged } from "./steam";
 import { showBadges, stopBadges } from "./steam-badges";
+import { installStorage, patchStorage, stopStorage } from "./storage";
 
 const PORTABLE_TICK_MS = 30_000;
 
@@ -68,6 +69,8 @@ export default definePlugin(() => {
   // Remote library (#45): Steam's buttons on its shortcuts, and the backend's progress
   const remoteFailed = installRemoteSteam(remoteSteamHandlers);
   if (remoteFailed.length) void logAdd("error", `remote library patch: ${remoteFailed.join("; ")}`);
+  installStorage(remoteSteamHandlers);
+  const storagePatch = routerHook.addPatch("/settings", (tree: unknown) => patchStorage(tree));
   const remoteState = addEventListener("remote_state", () => void refreshLibrary());
   // Full-screen settings, opened from the panel's category buttons (issue #53)
   addSettingsRoute();
@@ -93,6 +96,8 @@ export default definePlugin(() => {
       stopAppLifetime();
       removeEventListener("remote_state", remoteState);
       stopRemoteSteam();
+      routerHook.removePatch("/settings", storagePatch);
+      stopStorage();
       stopBadges();
       stopAchievements();
       removeSettingsRoute();
