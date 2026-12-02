@@ -71,6 +71,7 @@ import {
 } from "./steam";
 import { showBadges, showCompatibility } from "./steam-badges";
 import { setTabApps } from "./library-tabs";
+import { setStorageLibrary } from "./storage";
 import {
   achievementsSession,
   forgetAchievements,
@@ -866,6 +867,7 @@ function publishLibrary(): void {
     display.set(appid, displayOf(game));
   }
   setRemoteDisplay(libraryApps.values(), display, remoteUninstallableAppids(libraryGames ?? [], libraryApps, libraryCardGuids));
+  setStorageLibrary(libraryGames ?? [], libraryApps, libraryCardGuids);
   refreshCompatibilityBadges();
   libraryListeners.forEach((callback) => callback());
 }
