@@ -105,7 +105,12 @@ function elementChildren(element: AnyElement): AnyElement[] {
 
 /** Add a segment before Steam's yellow residual and one matching legend item. If Steam's
  * direct chart shape changes, throw so the caller can return the untouched render. */
-function addInsertPlayChart(original: AnyElement, bytes: number, capacity: number): AnyElement {
+function addInsertPlayChart(
+  original: AnyElement,
+  bytes: number,
+  capacity: number,
+  nativeResidual: number,
+): AnyElement {
   if (!isValidElement(original) || bytes <= 0 || capacity <= 0) return original;
   const root = original as any;
   const rootChildren = elementChildren(root);
@@ -132,7 +137,15 @@ function addInsertPlayChart(original: AnyElement, bytes: number, capacity: numbe
     style: { ...barTemplate.props.style, width, backgroundColor: INSERTPLAY_COLOR },
   });
   const at = barChildren.length > 0 ? barChildren.length - 1 : 0; // Steam's residual is last.
-  const patchedBar = cloneElement(bar, {}, [...barChildren.slice(0, at), ownBar, ...barChildren.slice(at)]);
+  const residualBar = barChildren[at] as any;
+  if (!isValidElement(residualBar) || typeof (residualBar as any).props?.style?.width !== "string") {
+    throw new Error("residual bar shape not found");
+  }
+  const residualAfter = Math.max(0, nativeResidual - bytes);
+  const patchedResidualBar = cloneElement(residualBar as any, {
+    style: { ...(residualBar as any).props.style, width: `${residualAfter * 100 / capacity}%` },
+  });
+  const patchedBar = cloneElement(bar, {}, [...barChildren.slice(0, at), ownBar, patchedResidualBar]);
 
   const labelParts = elementChildren(labelTemplate);
   const dot = cloneElement(labelParts[0] as any, {
@@ -142,7 +155,22 @@ function addInsertPlayChart(original: AnyElement, bytes: number, capacity: numbe
   const text = cloneElement(labelParts[1] as any, {}, "InsertPlay");
   const amount = cloneElement(labelParts[2] as any, {}, formatBytes(bytes));
   const ownLabel = cloneElement(labelTemplate, { key: "insertplay-storage-label" }, [dot, text, amount]);
-  const patchedLabels = cloneElement(labels, {}, [...labelChildren, ownLabel]);
+  if (labelChildren.length < 2) throw new Error("residual label not found");
+  const residualLabelIndex = labelChildren.length - 2; // residual immediately before free space
+  const residualLabel = labelChildren[residualLabelIndex] as any;
+  const residualParts = elementChildren(residualLabel);
+  if (residualParts.length < 3) throw new Error("residual label amount not found");
+  const patchedResidualLabel = cloneElement(
+    residualLabel,
+    {},
+    [...residualParts.slice(0, 2), cloneElement(residualParts[2] as any, {}, formatBytes(residualAfter))],
+  );
+  const patchedLabels = cloneElement(labels, {}, [
+    ...labelChildren.slice(0, residualLabelIndex),
+    patchedResidualLabel,
+    ...labelChildren.slice(residualLabelIndex + 1),
+    ownLabel,
+  ]);
   return cloneElement(root, {}, rootChildren.map((child) => child === bar ? patchedBar : child === labels ? patchedLabels : child));
 }
 
@@ -196,7 +224,7 @@ function patchInventoryRenderers(original: AnyElement): AnyElement {
         next.rowRenderer = (args: any) => {
           const row = rowRenderer(args) as AnyElement;
           const rowProps = row?.props as any;
-          if (!isValidElement(row) || typeof row.type !== "function" || !rowProps?.app?.nAppID || !rowProps?.folder) {
+          if (!isValidElement(row) || typeof row.type !== "function" || row.type.prototype?.isReactComponent || !rowProps?.app?.nAppID || !rowProps?.folder) {
             return row;
           }
           const appid = Number(rowProps.app.nAppID);
@@ -229,15 +257,15 @@ function renderWrapped(inner: (props: any) => any, kind: ComponentKind, props: a
     const folder = backend?.folder as StorageFolder | undefined;
     if (!folder) return inner(props);
     const model = modelFor(folder);
-    const chartBackend = {
-      ...backend,
-      nCapacity: backend.nCapacity,
-      folder: { ...model.folder, nUsedSize: folder.nUsedSize + model.insertPlayBytes },
-    };
-    const original = inner({ ...props, backend: chartBackend });
+    const original = inner(props);
     try {
       found.add("chart");
-      return addInsertPlayChart(original, model.insertPlayBytes, Number(folder.nCapacity));
+      const capacity = Number(folder.nCapacity);
+      const nativeResidual = Math.max(
+        0,
+        capacity - Number(folder.nFreeSpace) - Number(folder.nUsedSize) - Number(folder.nStagedSize),
+      );
+      return addInsertPlayChart(original, model.insertPlayBytes, capacity, nativeResidual);
     } catch (err) {
       reportOnce("patch not found", err);
       return original;
@@ -331,7 +359,7 @@ function instrument(node: any): any {
 
 const storagePageCache = new Map<any, any>();
 function wrapStoragePage(type: any): any {
-  if (typeof type !== "function") return type;
+  if (typeof type !== "function" || type.prototype?.isReactComponent) return type;
   let wrapped = storagePageCache.get(type);
   if (!wrapped) {
     wrapped = (props: any) => instrument(type(props));
@@ -366,15 +394,16 @@ function patchSettingsPages(node: any): any {
 }
 
 function StorageRoute({ __insertplayInner, ...props }: any) {
-  if (!active) return __insertplayInner(props);
-  const original = __insertplayInner(props);
-  try {
-    return instrument(original);
-  } catch (err) {
-    reportOnce("patch not found", err);
-    return original;
-  }
-}
+  let original: any = null;
+   try {
+     if (!active) return __insertplayInner(props);
+    original = __insertplayInner(props);
+     return instrument(original);
+   } catch (err) {
+     reportOnce("patch not found", err);
+     return original;
+   }
+ }
 
 function scheduleShapeCheck(): void {
   if (patchTimer) return;
@@ -391,15 +420,19 @@ export function patchStorage(tree: any): any {
   try {
     const top = tree?.children ?? tree;
     if (!top) return tree;
-    if (top.type === StorageRoute || ours.has(top.type)) return tree;
+    if (typeof top.type !== "function" || top.type.prototype?.isReactComponent) {
+      reportOnce("patch not found", new Error("unexpected Settings route component"));
+      return tree;
+    }
     const patched = createElement(StorageRoute, { ...top.props, key: top.key, __insertplayInner: top.type });
+    if (top.type === StorageRoute || ours.has(top.type)) return tree;
     if (top === tree) return patched;
     tree.children = patched;
     return tree;
   } catch (err) {
     reportOnce("patch not found", err);
+    return tree;
   }
-  return tree;
 }
 
 export function installStorage(h: StorageHandlers): void {

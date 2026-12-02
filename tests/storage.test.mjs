@@ -79,6 +79,14 @@ test("the Storage patch never maps the physical card drive", () => {
   assert.equal(result.folder, card);
 });
 
+test("a changed folder shape without vecApps passes through unchanged", () => {
+  const changed = folder({ vecApps: undefined });
+  const result = storageModel(changed, [game()], new Map([["a", 101]]), new Set());
+  assert.equal(result.folder, changed);
+  assert.equal(result.insertPlayBytes, 0);
+  assert.equal(result.appCount, 0);
+});
+
 test("new appid/GUID mapping replaces the previous account snapshot", () => {
   const first = storageModel(folder(), [game()], new Map([["a", 101]]), new Set());
   const second = storageModel(folder(), [game()], new Map([["a", 202]]), new Set());

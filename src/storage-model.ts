@@ -61,7 +61,11 @@ export function storageModel(
   appids: ReadonlyMap<string, number>,
   cardGuids: ReadonlySet<string>,
 ): StorageModel {
-  if (Number(folder.nFolderIndex) !== 0 || !folder.strDriveName) {
+  if (
+    Number(folder.nFolderIndex) !== 0 ||
+    !folder.strDriveName ||
+    !Array.isArray(folder.vecApps)
+  ) {
     return { folder, insertPlayBytes: 0, appids: new Set(), appCount: 0 };
   }
 
