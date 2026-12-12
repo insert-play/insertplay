@@ -40,6 +40,8 @@ import {
   steamSavesList,
 } from "./backend";
 import { RemoteDisplay, setRemoteDisplay } from "./remote-steam";
+import { publishInstalled } from "./remote-play";
+import { InstalledGame } from "./remote-play-model";
 import { applyRemoteGameResult, remoteUninstallableAppids } from "./remote-menu";
 import {
   ShortcutSpec,
@@ -552,11 +554,19 @@ async function readTabs(): Promise<void> {
     const all = new Set<number>();
     const installed = new Set<number>();
     const approved = new Set<number>();
+    // Remote Play signal (#103): the other device hides "Transmitir" for what is not here.
+    // A library game while the library list is unknown is left out (unknown = Steam's own).
+    const signal: InstalledGame[] = [];
     for (const [guid, record] of Object.entries(registry)) {
       if (!record?.appid || !shortcutExists(record.appid)) continue;
       all.add(record.appid);
-      if (present.has(guid) || installedRemote.has(guid)) installed.add(record.appid);
+      const here = present.has(guid) || installedRemote.has(guid);
+      if (here) installed.add(record.appid);
+      if (here || record.source !== "library" || libraryGames !== null) {
+        signal.push({ guid, appid: record.appid, name: record.appName ?? appName(record.appid), installed: here });
+      }
     }
+    publishInstalled(signal);
     for (const game of libraryGames ?? []) {
       const appid = libraryApps.get(game.id);
       const compatibility = platform === "deck"

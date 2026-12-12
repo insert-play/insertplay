@@ -407,3 +407,46 @@ The Steam Machine occasionally showed repeated remote-library games in the **Nã
 | Steam restarted | 28 | 28 | 0 |
 
 The 38 extra entries had no matching record or artwork files in `shortcuts.vdf`/the account's `grid`, while the 27 canonical InsertPlay shortcuts had all of those files. Disabling the InsertPlay Remote Library and restarting only Decky changed nothing; restarting Steam removed every extra entry. Their app IDs therefore belonged to stale overviews in Steam's in-memory app store/Non-Steam collection, not to duplicate shortcuts persisted or currently created by InsertPlay. The same symptom in Windows Steam is consistent with that client-side/account synchronization cache rather than the Decky backend. Remote Play was not involved in this measurement. The Remote Library URL/token was restored after the test.
+
+## Remote Play between InsertPlay devices (issues #102, #103, measured 2026-12-12, SteamOS 3.9.8 on the Deck and the Machine, Decky v3.3.1)
+
+What `src/remote-play.ts` and `src/remote-play-model.ts` rely on. Test shortcuts `IP Teste RP …` and in-memory injections only; all removed at the end. The Machine was idle (no game running) for every read; nothing was written to it.
+
+**How one device sees the other's shortcuts**
+
+| Call / situation | Result |
+|---|---|
+| `SteamClient.Apps.AddShortcut` twice with the same arguments | Two different appids: the appid is drawn at random. The same game has one appid on the Deck (Alan Wake 2: `2637164141`) and another on the Machine (`2250852920`), and Steam shows two apps. Forcing the same appid needs `shortcuts.vdf` edited with Steam closed: discarded. |
+| The other device's shortcut on the receiver | An overview with the **publisher's appid**, `app_type` 1073741824, its `per_client_data` holds only the remote entry `{clientid, client_name, display_status: 11, installed: true, …}` (4 while it runs there, "Conectar-se"), always, whatever the plugin shows on the publisher. The same entry is in `remote_per_client_data`, next to the account's other clients with `{clientid, client_name, display_status: 14}` (no `installed`) when they do not have the app. |
+| What reaches the other device | The shortcut's **existence** (create/remove in 10–20 s), its **name** at creation (a later rename was unstable: once ≤ 10 s, twice nothing after 2 min) and the **running** state. Not: exe (a missing one too), start dir, launch options, icon, VR flag, custom `sort_as`, hidden. Invisible characters in the name (U+200B, U+2060) are stripped. So "not installed" cannot be marked on the shortcut. |
+| Remote Play outside the LAN | Deck on the phone's 4G hotspot, Machine at home: each saw the other `Connected` with `bHasLocalConnection: false`, the same game list, and streaming opened the game and took the controller. LAN-only paths (plugin ↔ plugin over `steammachine.local`, the BeaglePlay server) do not cover it. |
+| `SteamClient.RemotePlay.GetClientID()` | **Async** (a Promise inside an async function). Deck: `"3392361644683035324"`, the same with the `wjsantos123` and the `dalilaviana` accounts. It is the `clientid` the other device sees. |
+
+**The receiver's game page** (Deck, Machine's remote Alan Wake 2 `2250852920`, in memory)
+
+| Change | Result |
+|---|---|
+| none | "Transmitir de: steammachine". |
+| `per_client_data = []` | `installed` getter threw `reading 'installed'`; the page went to Decky's error screen (`reading 'display_status'`) and stayed there after the data was put back and after navigating away. Only a Steam restart fixed it. **Never empty `per_client_data`.** |
+| remote entry (in `per_client_data` and `remote_per_client_data`) → `installed: false, display_status: 14, status_percentage: 0` | "**Instalar** em: steammachine" + "DISPONÍVEL PARA" (on the next render). A press (A through `FocusNavController.DispatchVirtualGamepad`, with every `Installs`/`RemotePlay`/`Apps`/`Downloads` function wrapped without forwarding) called nothing, and the Machine's screen did not change. This is what the plugin writes. |
+| Collections after that change | `uc-…` "Dísponíveis" (a dynamic collection) and `all-apps-alpha` still had the app: membership is not recomputed by an in-memory write. Hiding the remote tile is #87. |
+
+**The signal: Steam's cloud config storage** (`collectionStore.m_cloudStorage`, `CCloudConfigStore` namespace 1, where the library collections live; the collections code reads only the `user-collections.` prefix, the plugin's key is `insertplay-installed.<clientid>`)
+
+| Call / situation | Result |
+|---|---|
+| `StoreString(key, value)` / `await GetString(key)` / `RemoveObject(key)` | Written on the Deck, read on the Machine (polling every 1 s) in ~2–3 s; update and removal too; also with the Deck on 4G (~2 s). `GetString` is async. `StoreString` throws `StoreString failed with eResult N` when Steam refuses the write. |
+| `SteamClient.RoamingStorage` | Writes `userdata/<account>/7/remote/sharedconfig.vdf`; the Machine still said "Not found" after 1 min. Not usable. |
+| `GetMapForPrefix(prefix)` | Synchronous map (mobx) of the keys with that prefix, keys **without** the prefix (`favorite`, `hidden`, …). |
+| `RegisterForChangeNotifications(cb)` | Returns `{Unregister}`. `cb(namespace, keys[])`: once at registration with every key, then per change. A Deck write reached the Machine's callback ~2.6 s later. |
+| At plugin load (after a deploy) | `collectionStore.m_cloudStorage` was still missing; the plugin waits for it. |
+| Size per key | 16, 64 and 256 KB, one at a time: on the Machine in 3–5 s. **1 MB**: `StoreString` did not throw, but nothing of the namespace reached the Machine any more (a small key written after it did not arrive in 30 s) until the 1 MB key was removed; then sync came back in ~18 s. The plugin refuses lists over 64 KB. 28 games (guid, appid, name, installed) = 3.3 KB; 80 ≈ 7 KB. |
+| Write rate | 20 writes in 5 s: the Machine had the 18th after 2 s and the last after 4 s. The plugin still writes only when its list changes. |
+| Another Steam account | Key written with `wjsantos123`, Steam restarted as `dalilaviana` (`SteamClient.User.RestartAsUser`, no card inserted): `GetString` gave `null`, and none of the Machine's apps (logged in as `wjsantos123`) were visible. Back on `wjsantos123` the key was there. The key and Remote Play are both per account, so a list never crosses accounts. |
+| Device without the plugin / old plugin | No key: the receiver keeps Steam's behaviour. |
+| Publisher off | The receiver keeps the last list. Harmless: Steam offers "Transmitir" only while that device is online, and its plugin republishes on load. So a list is trusted at any age. |
+
+**End to end** (main + this branch deployed on the Deck; the Machine still on 0.14.0, read only):
+- the Deck published 9 of 28 shortcuts installed (3337 bytes) at load; the next load found the same list in the cloud and did not write;
+- a fake Machine key written from the Deck with `2250852920` not installed: the Deck's plugin marked the entry within ~4 s and the page showed "Instalar em: steammachine"; removing the key brought "Transmitir de: steammachine" back;
+- Test Drive 6 installed from the Remote Library: the Deck rewrote its key 0.2 s after `installed`, and the Machine read `installed: true`; after the uninstall the Machine read `installed: false` 4–6 s later.
