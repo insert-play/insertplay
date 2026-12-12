@@ -87,12 +87,12 @@ export function blockedByClient(
   entries: Iterable<[string, unknown]>,
   selfClientId: string | null,
 ): Map<string, Set<number>> {
+  return blockedFromLists(listsByClient(entries, selfClientId));
+}
+
+export function blockedFromLists(lists: Map<string, InstalledList>): Map<string, Set<number>> {
   const out = new Map<string, Set<number>>();
-  for (const [key, raw] of entries) {
-    const clientid = key.startsWith(INSTALLED_KEY_PREFIX) ? key.slice(INSTALLED_KEY_PREFIX.length) : key;
-    if (!/^\d+$/.test(clientid) || clientid === "0" || clientid === selfClientId) continue;
-    const list = parseInstalled(raw);
-    if (!list) continue;
+  for (const [clientid, list] of lists) {
     const blocked = new Set(list.games.filter((g) => !g.installed).map((g) => g.appid));
     if (blocked.size) out.set(clientid, blocked);
   }
@@ -143,4 +143,64 @@ export function unmarkAbsent(entry: ClientEntry | null | undefined): boolean {
   entry.display_status = REMOTE_READY;
   entry.status_percentage = 100;
   return true;
+}
+
+/** Every valid list, by the publishing device's clientid (this device's own key excluded). */
+export function listsByClient(entries: Iterable<[string, unknown]>, selfClientId: string | null): Map<string, InstalledList> {
+  const out = new Map<string, InstalledList>();
+  // without its own id a device cannot tell its list from the others': read none
+  if (!selfClientId) return out;
+  for (const [key, raw] of entries) {
+    const clientid = key.startsWith(INSTALLED_KEY_PREFIX) ? key.slice(INSTALLED_KEY_PREFIX.length) : key;
+    if (!/^\d+$/.test(clientid) || clientid === "0" || clientid === selfClientId) continue;
+    const list = parseInstalled(raw);
+    if (list) out.set(clientid, list);
+  }
+  return out;
+}
+
+export interface RemoteCopy {
+  clientid: string;
+  /** The game's appid on that device (the remote app this device sees). */
+  remoteAppid: number;
+}
+
+export interface Pairing {
+  /** local appid → devices where the same guid is installed (stream sources). */
+  streams: Map<number, RemoteCopy[]>;
+  /** remote appids that have a local shortcut of the same guid: the duplicate tiles (#87). */
+  duplicates: Set<number>;
+  /** remote appid → its guid and the local shortcut of that guid. */
+  twins: Map<number, { guid: string; localAppid: number }>;
+}
+
+/** Pairs this device's shortcuts with the other devices' by guid (#87): never by name. */
+export function pairByGuid(local: InstalledGame[], lists: Map<string, InstalledList>): Pairing {
+  const localByGuid = new Map(local.map((g) => [g.guid, g.appid]));
+  // this device's own appids are never another device's copy (a stale key of this device
+  // under an old clientid would otherwise hide every local tile)
+  const localAppids = new Set(local.map((g) => g.appid));
+  const streams = new Map<number, RemoteCopy[]>();
+  const duplicates = new Set<number>();
+  const twins = new Map<number, { guid: string; localAppid: number }>();
+  for (const [clientid, list] of [...lists].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    for (const game of list.games) {
+      const localAppid = localByGuid.get(game.guid);
+      if (localAppid === undefined || localAppids.has(game.appid)) continue;
+      duplicates.add(game.appid);
+      twins.set(game.appid, { guid: game.guid, localAppid });
+      if (!game.installed) continue;
+      const copies = streams.get(localAppid) ?? [];
+      copies.push({ clientid, remoteAppid: game.appid });
+      streams.set(localAppid, copies);
+    }
+  }
+  return { streams, duplicates, twins };
+}
+
+/** Which client the page's button uses: the user's last choice while still offered, else this
+ *  device when the game is installed here (Steam's rule for "Jogar"), else the first remote. */
+export function chooseClient(localInstalled: boolean, remotes: string[], chosen: string | undefined): string {
+  if (chosen !== undefined && (chosen === "0" || remotes.includes(chosen))) return chosen;
+  return localInstalled || !remotes.length ? "0" : remotes[0];
 }
