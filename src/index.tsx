@@ -21,6 +21,7 @@ import {
 import { installLibraryTabs, patchLibraryTabs, stopLibraryTabs } from "./library-tabs";
 import { addSettingsRoute, removeSettingsRoute } from "./panel/route";
 import { Panel } from "./panel/summary";
+import { startRemotePlay, stopRemotePlay } from "./remote-play";
 import { installRemoteSteam, stopRemoteSteam } from "./remote-steam";
 import { notifyNewerPackage } from "./selfupdate";
 import { onAppLifetime, onInstallFoldersChanged, onSteamAccountChanged } from "./steam";
@@ -69,6 +70,9 @@ export default definePlugin(() => {
   // Remote library (#45): Steam's buttons on its shortcuts, and the backend's progress
   const remoteFailed = installRemoteSteam(remoteSteamHandlers);
   if (remoteFailed.length) void logAdd("error", `remote library patch: ${remoteFailed.join("; ")}`);
+  // Remote Play (#103): publishes what is installed here, hides "Transmitir" for what is not
+  // installed on the account's other devices. After installRemoteSteam (overview hook).
+  void startRemotePlay();
   installStorage(remoteSteamHandlers);
   const storagePatch = routerHook.addPatch("/settings", (tree: unknown) => patchStorage(tree));
   const remoteState = addEventListener("remote_state", () => void refreshLibrary());
@@ -95,6 +99,7 @@ export default definePlugin(() => {
       stopLibraryTabs();
       stopAppLifetime();
       removeEventListener("remote_state", remoteState);
+      stopRemotePlay();
       stopRemoteSteam();
       routerHook.removePatch("/settings", storagePatch);
       stopStorage();

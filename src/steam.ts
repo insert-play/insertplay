@@ -414,3 +414,51 @@ export function launchOptions(appid: number): Promise<string | undefined> {
 export function setSteamLaunchOptions(appid: number, options: string): void {
   method(client()?.Apps, "SetAppLaunchOptions", "SteamClient.Apps.SetAppLaunchOptions")(appid, options);
 }
+
+// Steam cloud config storage, namespace 1 (`collectionStore.m_cloudStorage`): where the
+// library collections live, synced between the account's devices in ~2–3 s, also outside
+// the LAN (measured 2026-12-12, issue #103). The plugin's keys never use the
+// `user-collections.` prefix, which is the only one the collections code reads.
+function cloudStorage(): any {
+  const storage = collections()?.m_cloudStorage;
+  if (!storage) throw new Error("Steam cloud storage missing");
+  return storage;
+}
+
+/** The storage object appears some time after the plugin loads (measured after a deploy). */
+export function cloudReady(): boolean {
+  return Boolean(collections()?.m_cloudStorage);
+}
+
+/** Throws when Steam refuses the write (`StoreString failed with eResult N`). */
+export async function cloudStore(key: string, value: string): Promise<void> {
+  await method(cloudStorage(), "StoreString", "m_cloudStorage.StoreString")(key, value);
+}
+
+/** Async: without `await` Steam returns a Promise (measured). `null` = no such key. */
+export async function cloudGet(key: string): Promise<string | null> {
+  const value = await method(cloudStorage(), "GetString", "m_cloudStorage.GetString")(key);
+  return typeof value === "string" ? value : null;
+}
+
+/** Synchronous snapshot of every key with `prefix` (full key → value). */
+export function cloudEntries(prefix: string): [string, string][] {
+  const map = method(cloudStorage(), "GetMapForPrefix", "m_cloudStorage.GetMapForPrefix")(prefix);
+  return Array.from(map.entries() as Iterable<[string, string]>).map(([key, value]) => [prefix + key, value]);
+}
+
+/** Called with the changed keys, locally or from another device (~2.6 s after the remote
+ *  write, measured); once at registration with every key. */
+export function onCloudChange(callback: (keys: string[]) => void): () => void {
+  const registration = method(cloudStorage(), "RegisterForChangeNotifications", "m_cloudStorage.RegisterForChangeNotifications")(
+    (_namespace: unknown, keys: unknown) => callback(Array.isArray(keys) ? keys.map(String) : []),
+  );
+  return () => registration?.Unregister?.();
+}
+
+/** This device's Remote Play client id: the `clientid` the account's other devices see in
+ *  `per_client_data`. Async, and the same for every Steam account on the device (measured). */
+export async function remotePlayClientId(): Promise<string | null> {
+  const id = await client()?.RemotePlay?.GetClientID?.();
+  return typeof id === "string" && /^\d+$/.test(id) ? id : null;
+}

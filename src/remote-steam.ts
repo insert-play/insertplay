@@ -201,6 +201,13 @@ interface OverviewHook {
   handler: () => void;
 }
 
+/** Other modules that rewrite overview fields (remote-play.ts): run after Steam replaced one. */
+const overviewListeners = new Set<() => void>();
+export function onOverviewChanged(listener: () => void): () => void {
+  overviewListeners.add(listener);
+  return () => void overviewListeners.delete(listener);
+}
+
 function overviewHook(): OverviewHook {
   const g = globalThis as any;
   if (!g.__insertplayOverviewHook) {
@@ -282,7 +289,11 @@ export function installRemoteSteam(h: RemoteSteamHandlers): string[] {
   part("overviewChanges", () => {
     const hook = overviewHook();
     // Steam replaced per_client_data: put ours back after Steam's own handler ran
-    hook.handler = () => void setTimeout(apply, 0);
+    hook.handler = () =>
+      void setTimeout(() => {
+        apply();
+        for (const listener of overviewListeners) listener();
+      }, 0);
     restore.push(() => {
       hook.handler = () => undefined;
     });
