@@ -67,6 +67,7 @@ import {
   remotePlayClientId,
   requestIconData,
   runningAppids,
+  setRunningApp,
   setOverviewVisible,
   showRunningApp,
   waitForLibrary,
@@ -85,6 +86,8 @@ const STREAM_WAIT_MS = 30_000;
 const RUNNING = 4;
 const STREAM_STABLE_MS = 3_000;
 const STREAM_MAX_NAVIGATIONS = 10;
+/** How long a stream window must go without a running game before Steam is pointed at it. */
+const REPAIR_AFTER_MS = 3_000;
 /** Steam's own navigation to a local launch came well within this (it is immediate). */
 const HOST_NAVIGATE_MS = 5_000;
 
@@ -238,6 +241,7 @@ function apply(): void {
       setOverviewVisible(appid, true);
       hidden.delete(appid);
     }
+    repairRunningStream();
   } catch (err) {
     reportOnce("apply", err);
   }
@@ -426,18 +430,76 @@ function copyFor(appid: number, clientid: string): RemoteCopy | null {
   return pairing.streams.get(appid)?.find((c) => c.clientid === clientid) ?? null;
 }
 
+let followGeneration = 0;
+
+/** The stream runs: the host reports the game running, or this device has the stream's
+ *  window. Measured on the Deck over 4G (#102): after the connection dropped and came back
+ *  through the relay, the stream played but the remote entry stayed 11. A window that was
+ *  already there when "Transmitir" was pressed (the dropped stream's) does not count until it
+ *  has gone away once: it is not the new stream. */
+function streamUp(copy: RemoteCopy, staleWindow: { open: boolean }): boolean {
+  if (remoteEntry(copy)?.display_status === RUNNING) return true;
+  const open = hasAppWindow(copy.remoteAppid);
+  if (staleWindow.open) {
+    if (!open) staleWindow.open = false;
+    return false;
+  }
+  return open;
+}
+
+/** Since when each streamed remote appid has had a window with no running game, and the ones
+ *  already repaired while that window lasts. */
+const orphanSince = new Map<number, number>();
+const repaired = new Set<number>();
+
+/** A stream this device shows (its window exists) that Steam does not count as the running
+ *  game, e.g. after a reconnection: "Retomar", "Voltar ao jogo" and "Sair do jogo" had nothing
+ *  to act on. Points Steam's running game at it without changing the screen. Only after the
+ *  state lasted REPAIR_AFTER_MS (a window closing after "Sair do jogo" must not bring the game
+ *  back), and once per window. */
+function repairRunningStream(): void {
+  const main = mainRunningAppid();
+  const seen = new Set<number>();
+  for (const [localAppid, copies] of pairing.streams) {
+    const copy = copies.find((c) => hasAppWindow(c.remoteAppid));
+    if (!copy) continue;
+    const remote = copy.remoteAppid;
+    seen.add(remote);
+    const orphan = main === null || main === localAppid;
+    if (!orphan || repaired.has(remote)) {
+      orphanSince.delete(remote);
+      continue;
+    }
+    const since = orphanSince.get(remote) ?? Date.now();
+    orphanSince.set(remote, since);
+    if (Date.now() - since < REPAIR_AFTER_MS) continue;
+    orphanSince.delete(remote);
+    repaired.add(remote);
+    setRunningApp(remote);
+    const ok = mainRunningAppid() === remote;
+    void logAdd(ok ? "remoteplay" : "error", `${ok ? "" : "remote play: "}${remote} stream had no running game: ${ok ? "restored" : "not restored"}`).catch(() => undefined);
+  }
+  for (const remote of [...orphanSince.keys()]) if (!seen.has(remote)) orphanSince.delete(remote);
+  for (const remote of [...repaired]) if (!seen.has(remote)) repaired.delete(remote);
+}
+
 /** Brings the stream up once it runs (Steam stays on the page otherwise). Measured with
  *  Captain Claw and Alan Wake 2 (same name on both devices): Steam put the LOCAL appid in
  *  `RunningApps` only when "Retomar" was pressed, and its `/apprunning` showed a spinner;
  *  the remote app's entry went to `display_status` 4 (running there). `SetRunningApp(remote)`
  *  + `NavigateToRunningApp` then showed the stream. */
 async function followStream(copy: RemoteCopy): Promise<void> {
+  // a new "Transmitir" (e.g. pressed again after the connection dropped) takes over: the
+  // older wait stops quietly instead of logging "not shown" next to the one that worked
+  const generation = ++followGeneration;
   const start = Date.now();
+  const staleWindow = { open: hasAppWindow(copy.remoteAppid) };
   let attempts = 0;
   let stableSince = 0;
   while (running && Date.now() - start < STREAM_WAIT_MS) {
     await new Promise((r) => setTimeout(r, 250));
-    if (remoteEntry(copy)?.display_status !== RUNNING) continue;
+    if (generation !== followGeneration) return;
+    if (!streamUp(copy, staleWindow)) continue;
     const shown = currentPath() === "/apprunning" && mainRunningAppid() === copy.remoteAppid;
     if (shown) {
       // Steam's own page flow can take the screen back after the first navigation (measured:
@@ -653,6 +715,8 @@ export function stopRemotePlay(): void {
   lists = new Map();
   localGames = [];
   chosen.clear();
+  orphanSince.clear();
+  repaired.clear();
   pending = null;
   published = null;
 }
