@@ -505,3 +505,22 @@ export function hasAppWindow(appid: number): boolean {
     return false;
   }
 }
+
+/** Every app overview Steam knows, hidden ones included (`allApps` drops the invisible). */
+export function allOverviews(): any[] {
+  const map = apps()?.m_mapApps;
+  if (map?.values) return Array.from(map.values());
+  const all = apps()?.allApps;
+  return Array.isArray(all) ? all : [];
+}
+
+/** The game Steam shows as running (first of `m_runningAppIDs`); `null` = none. */
+export function mainRunningAppid(): number | null {
+  const id = typeof SteamUIStore === "undefined" ? undefined : Number(SteamUIStore?.MainRunningAppID);
+  return id && id > 0 ? id : null;
+}
+
+/** Asks Steam to load a shortcut's `icon_data` (what `GetIconURLForApp` does on render). */
+export function requestIconData(appid: number): void {
+  client()?.Apps?.RequestIconDataForApp?.(appid);
+}

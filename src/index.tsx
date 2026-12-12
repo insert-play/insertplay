@@ -22,7 +22,7 @@ import {
 import { installLibraryTabs, patchLibraryTabs, stopLibraryTabs } from "./library-tabs";
 import { addSettingsRoute, removeSettingsRoute } from "./panel/route";
 import { Panel } from "./panel/summary";
-import { onLocalGameStarted, setArtworkSource, startRemotePlay, stopRemotePlay } from "./remote-play";
+import { isStreamEnd, isStreamStart, onLocalGameStarted, setArtworkSource, startRemotePlay, stopRemotePlay } from "./remote-play";
 import { installRemoteSteam, stopRemoteSteam } from "./remote-steam";
 import { notifyNewerPackage } from "./selfupdate";
 import { onAppLifetime, onInstallFoldersChanged, onSteamAccountChanged } from "./steam";
@@ -64,6 +64,8 @@ export default definePlugin(() => {
   if (achievementsFailed.length) void logAdd("error", `achievements patch: ${achievementsFailed.join("; ")}`);
   // start: what the save sync wrapper downloaded (#63); close: achievements and the save upload
   const stopAppLifetime = onAppLifetime((appid, running) => {
+    // a stream from this device runs the game elsewhere: no save sync or achievements here
+    if (running ? isStreamStart(appid) : isStreamEnd(appid)) return;
     if (running) onLocalGameStarted(appid);
     void (running ? onGameStarted(appid) : onGameClosed(appid)).catch((err) =>
       logAdd("error", `game ${running ? "start" : "close"} ${appid}: ${err}`),

@@ -138,3 +138,11 @@ test("the button's client follows Steam's rule and the user's choice", () => {
 test("without its own client id a device reads no list", () => {
   assert.equal(listsByClient([[INSTALLED_KEY_PREFIX + DECK, encodeInstalled(games, 1)]], null).size, 0);
 });
+
+test("a list holding this device's own appids pairs nothing", () => {
+  const local = [{ guid: "a-alan", appid: ALAN_ON_DECK, name: "Alan Wake 2", installed: true }];
+  const stale = listsByClient([[INSTALLED_KEY_PREFIX + "111", encodeInstalled(local, 1)]], DECK);
+  const { streams, duplicates } = pairByGuid(local, stale);
+  assert.equal(streams.size, 0);
+  assert.equal(duplicates.size, 0);
+});

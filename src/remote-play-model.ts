@@ -177,13 +177,16 @@ export interface Pairing {
 /** Pairs this device's shortcuts with the other devices' by guid (#87): never by name. */
 export function pairByGuid(local: InstalledGame[], lists: Map<string, InstalledList>): Pairing {
   const localByGuid = new Map(local.map((g) => [g.guid, g.appid]));
+  // this device's own appids are never another device's copy (a stale key of this device
+  // under an old clientid would otherwise hide every local tile)
+  const localAppids = new Set(local.map((g) => g.appid));
   const streams = new Map<number, RemoteCopy[]>();
   const duplicates = new Set<number>();
   const twins = new Map<number, { guid: string; localAppid: number }>();
   for (const [clientid, list] of [...lists].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     for (const game of list.games) {
       const localAppid = localByGuid.get(game.guid);
-      if (localAppid === undefined) continue;
+      if (localAppid === undefined || localAppids.has(game.appid)) continue;
       duplicates.add(game.appid);
       twins.set(game.appid, { guid: game.guid, localAppid });
       if (!game.installed) continue;

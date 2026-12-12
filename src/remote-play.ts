@@ -47,6 +47,7 @@ import {
   parseInstalled,
   payloadBytes,
   RemoteCopy,
+  REMOTE_ABSENT,
   remoteTargets,
   unmarkAbsent,
 } from "./remote-play-model";
@@ -57,10 +58,15 @@ import {
   cloudReady,
   applyArtwork,
   cloudStore,
+  allOverviews,
   currentPath,
   hasAppWindow,
+  isHidden,
+  mainRunningAppid,
   onCloudChange,
   remotePlayClientId,
+  requestIconData,
+  runningAppids,
   setOverviewVisible,
   showRunningApp,
   waitForLibrary,
@@ -158,11 +164,13 @@ function injectLocal(appid: number, copies: RemoteCopy[]): void {
   const local = list.find((e: any) => e?.clientid === "0") ?? list[0];
   const remotes = copies
     .map((c) => remoteEntry(c))
-    .filter((e) => e && e.display_status !== 14 && e.installed !== false)
+    .filter((e) => e && e.display_status !== REMOTE_ABSENT && e.installed !== false)
     .map((e) => ({ ...e }));
   const next = [local, ...remotes];
   const ids = remotes.map((e) => e.clientid);
-  const client = chooseClient(local.installed !== false, ids, chosen.get(appid));
+  // the plugin's own state: Steam reports a card shortcut as installed with the card out
+  const here = localGames.find((g) => g.appid === appid)?.installed ?? local.installed !== false;
+  const client = chooseClient(here, ids, chosen.get(appid));
   const same =
     list.length === next.length &&
     list[0] === local &&
@@ -171,7 +179,7 @@ function injectLocal(appid: number, copies: RemoteCopy[]): void {
       return cur?.clientid === e.clientid && cur.display_status === e.display_status && cur.client_name === e.client_name;
     });
   if (!same) o.per_client_data = next;
-  const most = local.installed !== false || !ids.length ? "0" : ids[0];
+  const most = here || !ids.length ? "0" : ids[0];
   if (o.most_available_clientid !== most) o.most_available_clientid = most;
   if (o.selected_clientid !== client) o.selected_clientid = client;
   if (remotes.length) injected.add(appid);
@@ -214,13 +222,19 @@ function apply(): void {
     // the duplicate tile is hidden except while this device streams it: Steam scopes its
     // running apps from the VISIBLE apps, and a hidden stream left the local appid as the
     // running game ("Voltar ao jogo" / "Sair do jogo" did nothing; measured)
+    // nor when the local tile is itself hidden (card out, "hide on removal"): then the remote
+    // tile is the way to the game
+    const hide = (appid: number) => {
+      const twin = pairing.twins.get(appid);
+      return Boolean(twin) && !hasAppWindow(appid) && !isHidden(twin!.localAppid);
+    };
     for (const appid of pairing.duplicates) {
-      if (hasAppWindow(appid)) continue;
+      if (!hide(appid)) continue;
       if (overview(appid) && setOverviewVisible(appid, false)) hidden.add(appid);
     }
     for (const [appid, twin] of pairing.twins) copyIcon(appid, twin.localAppid);
     for (const appid of [...hidden]) {
-      if (pairing.duplicates.has(appid) && !hasAppWindow(appid)) continue;
+      if (pairing.duplicates.has(appid) && hide(appid)) continue;
       setOverviewVisible(appid, true);
       hidden.delete(appid);
     }
@@ -277,7 +291,7 @@ function copyIcon(remoteAppid: number, localAppid: number): void {
     if (l && l.icon_data === undefined && !iconRequested.has(localAppid)) {
       iconRequested.add(localAppid);
       try {
-        SteamClient?.Apps?.RequestIconDataForApp?.(localAppid);
+        requestIconData(localAppid);
       } catch {
         // cosmetic
       }
@@ -294,13 +308,53 @@ export function setArtworkSource(source: ArtworkSource): void {
   if (running) applyRemoteArt();
 }
 
-function rescan(): void {
+/** What `startRemotePlay` could not get in time (slow or offline Steam start): retried on
+ *  every rescan until it works, then the lists are read. */
+let idAsked = false;
+function ensureReady(): void {
+  if (!selfClientId && !idAsked) {
+    idAsked = true;
+    void remotePlayClientId()
+      .then((id) => {
+        if (!id || !running) return;
+        selfClientId = id;
+        readLists();
+        if (pending) void flush();
+      })
+      .catch((err) => reportOnce("clientid", err))
+      .finally(() => {
+        idAsked = false;
+      });
+  }
+  if (!stopCloud && cloudReady()) subscribe();
+}
+
+/** Steam calls back at registration with every key, synchronously: the guard keeps that
+ *  first `readLists` → `rescan` → `ensureReady` from registering again. */
+let subscribing = false;
+function subscribe(): void {
+  if (stopCloud || subscribing) return;
+  subscribing = true;
   try {
-    const all = appStore?.m_mapApps ? Array.from(appStore.m_mapApps.values()) : appStore?.allApps;
+    stopCloud = onCloudChange((keys) => {
+      if (keys.some((k) => k.startsWith(INSTALLED_KEY_PREFIX))) readLists();
+    });
+  } catch (err) {
+    reportOnce("notifications", err);
+  } finally {
+    subscribing = false;
+  }
+  if (stopCloud) readLists();
+}
+
+function rescan(): void {
+  ensureReady();
+  try {
+    const all = allOverviews();
     // a game with a local shortcut is folded into it; the #103 mark is for the others
     const blocked = blockedFromLists(lists);
     for (const set of blocked.values()) for (const appid of pairing.duplicates) set.delete(appid);
-    targets = remoteTargets(Array.isArray(all) ? (all as any[]) : [], blocked);
+    targets = remoteTargets(all, blocked);
     apply();
     applyRemoteArt();
   } catch (err) {
@@ -338,6 +392,31 @@ function wrap(owner: any, name: string, make: (orig: (...args: any[]) => any) =>
   });
 }
 
+/** Local appid → when this device started streaming it. Steam reports the LOCAL appid as
+ *  started and closed around a stream (measured): the save sync and achievements must not
+ *  treat that as a game played here. */
+const streamedAt = new Map<number, number>();
+/** A start/close of `appid` reported while it was being streamed, not played here. */
+const streamedSessions = new Set<number>();
+const STREAM_START_WINDOW_MS = 120_000;
+
+/** Called on Steam's "game started" for `appid`: true when it is a stream from this device's
+ *  point of view (the game runs on the other device). */
+export function isStreamStart(appid: number): boolean {
+  const at = streamedAt.get(appid);
+  const streamed = (at !== undefined && Date.now() - at < STREAM_START_WINDOW_MS) || streamingCopy(appid) !== null;
+  if (streamed) streamedSessions.add(appid);
+  return streamed;
+}
+
+/** Called on Steam's "game closed" for `appid`: true when that session was a stream. */
+export function isStreamEnd(appid: number): boolean {
+  if (!streamedSessions.has(appid)) return false;
+  streamedSessions.delete(appid);
+  streamedAt.delete(appid);
+  return true;
+}
+
 /** The remote copy of a local shortcut this device is streaming now, if any. */
 function streamingCopy(localAppid: number): RemoteCopy | null {
   return pairing.streams.get(localAppid)?.find((c) => hasAppWindow(c.remoteAppid)) ?? null;
@@ -359,7 +438,7 @@ async function followStream(copy: RemoteCopy): Promise<void> {
   while (running && Date.now() - start < STREAM_WAIT_MS) {
     await new Promise((r) => setTimeout(r, 250));
     if (remoteEntry(copy)?.display_status !== RUNNING) continue;
-    const shown = currentPath() === "/apprunning" && Number(SteamUIStore?.MainRunningAppID) === copy.remoteAppid;
+    const shown = currentPath() === "/apprunning" && mainRunningAppid() === copy.remoteAppid;
     if (shown) {
       // Steam's own page flow can take the screen back after the first navigation (measured:
       // one navigation as soon as the game ran there left the Deck on the page): done only
@@ -399,14 +478,17 @@ export function onLocalGameStarted(appid: number): void {
       setTimeout(check, 250);
       return;
     }
-    const apps = SteamUIStore?.RunningApps;
-    if (!Array.isArray(apps) || !apps.some((a: any) => Number(a?.appid) === appid)) return;
+    if (!runningAppids()?.includes(appid)) return;
     // only a game running HERE: on the streaming device Steam also reports the local appid
     // as started, while its local entry stays 11 (measured, Captain Claw on the Deck)
     const local = overview(appid)?.per_client_data?.find?.((e: any) => e?.clientid === "0");
     if (local?.display_status !== RUNNING) return;
     void logAdd("remoteplay", `${appid} started without the game screen: showing it`).catch(() => undefined);
-    showRunningApp(appid);
+    try {
+      showRunningApp(appid);
+    } catch (err) {
+      reportOnce("show game", err);
+    }
   };
   setTimeout(check, 250);
 }
@@ -427,7 +509,7 @@ function installWraps(): void {
       chosen.set(id, client);
       const o = overview(id);
       if (o) o.selected_clientid = client;
-      return undefined;
+      return Promise.resolve();
     }),
   );
   // "Retomar" on the local page, and Steam's own flow after "Transmitir", point the running
@@ -453,6 +535,7 @@ function installWraps(): void {
       const copy = copyFor(Number(appid), String(clientid));
       if (!copy) return orig(appid, clientid, ...rest);
       void logAdd("remoteplay", `stream ${appid} from ${clientid} as ${copy.remoteAppid}`).catch(() => undefined);
+      streamedAt.set(Number(appid), Date.now());
       const result = orig(copy.remoteAppid, clientid, ...rest);
       void followStream(copy);
       return result;
@@ -486,13 +569,7 @@ export async function startRemotePlay(): Promise<void> {
   }
   if (!running) return;
   if (!selfClientId) reportOnce("clientid", "Remote Play client id unknown");
-  try {
-    stopCloud = onCloudChange((keys) => {
-      if (keys.some((k) => k.startsWith(INSTALLED_KEY_PREFIX))) readLists();
-    });
-  } catch (err) {
-    reportOnce("notifications", err);
-  }
+  subscribe();
   stopOverview = onOverviewChanged(apply);
   installWraps();
   readLists();
