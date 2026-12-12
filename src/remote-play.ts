@@ -67,6 +67,7 @@ import {
   remotePlayClientId,
   requestIconData,
   runningAppids,
+  setRunningApp,
   setOverviewVisible,
   showRunningApp,
   waitForLibrary,
@@ -238,6 +239,7 @@ function apply(): void {
       setOverviewVisible(appid, true);
       hidden.delete(appid);
     }
+    repairRunningStream();
   } catch (err) {
     reportOnce("apply", err);
   }
@@ -426,18 +428,47 @@ function copyFor(appid: number, clientid: string): RemoteCopy | null {
   return pairing.streams.get(appid)?.find((c) => c.clientid === clientid) ?? null;
 }
 
+let followGeneration = 0;
+
+/** The stream runs: the host reports the game running, or this device already has the
+ *  stream's window. Measured on the Deck over 4G (#102): after the connection dropped and came
+ *  back through the relay, the stream played but the remote entry stayed 11. */
+function streamUp(copy: RemoteCopy): boolean {
+  return remoteEntry(copy)?.display_status === RUNNING || hasAppWindow(copy.remoteAppid);
+}
+
+/** A stream this device shows (its window exists) that Steam does not count as the running
+ *  game, e.g. after a reconnection: "Retomar", "Voltar ao jogo" and "Sair do jogo" had nothing
+ *  to act on. Points Steam's running game at it without changing the screen. */
+function repairRunningStream(): void {
+  const main = mainRunningAppid();
+  if (main !== null && !pairing.streams.has(main)) return;
+  for (const [localAppid, copies] of pairing.streams) {
+    const copy = copies.find((c) => hasAppWindow(c.remoteAppid));
+    if (!copy || main === copy.remoteAppid) continue;
+    if (main !== null && main !== localAppid) continue;
+    void logAdd("remoteplay", `${copy.remoteAppid} stream had no running game: restored`).catch(() => undefined);
+    setRunningApp(copy.remoteAppid);
+    return;
+  }
+}
+
 /** Brings the stream up once it runs (Steam stays on the page otherwise). Measured with
  *  Captain Claw and Alan Wake 2 (same name on both devices): Steam put the LOCAL appid in
  *  `RunningApps` only when "Retomar" was pressed, and its `/apprunning` showed a spinner;
  *  the remote app's entry went to `display_status` 4 (running there). `SetRunningApp(remote)`
  *  + `NavigateToRunningApp` then showed the stream. */
 async function followStream(copy: RemoteCopy): Promise<void> {
+  // a new "Transmitir" (e.g. pressed again after the connection dropped) takes over: the
+  // older wait stops quietly instead of logging "not shown" next to the one that worked
+  const generation = ++followGeneration;
   const start = Date.now();
   let attempts = 0;
   let stableSince = 0;
   while (running && Date.now() - start < STREAM_WAIT_MS) {
     await new Promise((r) => setTimeout(r, 250));
-    if (remoteEntry(copy)?.display_status !== RUNNING) continue;
+    if (generation !== followGeneration) return;
+    if (!streamUp(copy)) continue;
     const shown = currentPath() === "/apprunning" && mainRunningAppid() === copy.remoteAppid;
     if (shown) {
       // Steam's own page flow can take the screen back after the first navigation (measured:

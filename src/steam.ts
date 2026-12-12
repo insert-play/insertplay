@@ -490,9 +490,16 @@ export function setOverviewVisible(appid: number, visible: boolean): boolean {
 /** Brings a running app (a stream) to the screen: what Steam's own "Conectar-se" does
  *  (measured, #87). */
 export function showRunningApp(appid: number): void {
-  method(SteamUIStore, "SetRunningApp", "SteamUIStore.SetRunningApp")(appid);
+  setRunningApp(appid);
   const store = SteamUIStore?.m_WindowStore ?? SteamUIStore?.WindowStore;
   method(store?.SteamUIWindows?.[0], "NavigateToRunningApp", "SteamUIWindows[0].NavigateToRunningApp")();
+}
+
+/** Makes the app Steam's running game ("Jogo atual", "Retomar") without leaving the screen.
+ *  Measured on the Deck (#102): after a stream reconnected over the relay Steam ran the
+ *  stream with no running app (`m_runningAppIDs` [0]); this put the remote appid back. */
+export function setRunningApp(appid: number): void {
+  method(SteamUIStore, "SetRunningApp", "SteamUIStore.SetRunningApp")(appid);
 }
 
 /** Whether Steam has a window for the app: a stream's window belongs to the REMOTE appid
