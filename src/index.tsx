@@ -5,6 +5,7 @@ import { Card, logAdd } from "./backend";
 import { installAchievements, stopAchievements } from "./achievements";
 import {
   clearAchievements,
+  libraryArtwork,
   onGameClosed,
   onGameStarted,
   onInserted,
@@ -21,7 +22,7 @@ import {
 import { installLibraryTabs, patchLibraryTabs, stopLibraryTabs } from "./library-tabs";
 import { addSettingsRoute, removeSettingsRoute } from "./panel/route";
 import { Panel } from "./panel/summary";
-import { startRemotePlay, stopRemotePlay } from "./remote-play";
+import { onLocalGameStarted, setArtworkSource, startRemotePlay, stopRemotePlay } from "./remote-play";
 import { installRemoteSteam, stopRemoteSteam } from "./remote-steam";
 import { notifyNewerPackage } from "./selfupdate";
 import { onAppLifetime, onInstallFoldersChanged, onSteamAccountChanged } from "./steam";
@@ -62,16 +63,18 @@ export default definePlugin(() => {
   const achievementsFailed = installAchievements();
   if (achievementsFailed.length) void logAdd("error", `achievements patch: ${achievementsFailed.join("; ")}`);
   // start: what the save sync wrapper downloaded (#63); close: achievements and the save upload
-  const stopAppLifetime = onAppLifetime((appid, running) =>
+  const stopAppLifetime = onAppLifetime((appid, running) => {
+    if (running) onLocalGameStarted(appid);
     void (running ? onGameStarted(appid) : onGameClosed(appid)).catch((err) =>
       logAdd("error", `game ${running ? "start" : "close"} ${appid}: ${err}`),
-    ),
-  );
+    );
+  });
   // Remote library (#45): Steam's buttons on its shortcuts, and the backend's progress
   const remoteFailed = installRemoteSteam(remoteSteamHandlers);
   if (remoteFailed.length) void logAdd("error", `remote library patch: ${remoteFailed.join("; ")}`);
   // Remote Play (#103): publishes what is installed here, hides "Transmitir" for what is not
   // installed on the account's other devices. After installRemoteSteam (overview hook).
+  setArtworkSource(libraryArtwork);
   void startRemotePlay();
   installStorage(remoteSteamHandlers);
   const storagePatch = routerHook.addPatch("/settings", (tree: unknown) => patchStorage(tree));

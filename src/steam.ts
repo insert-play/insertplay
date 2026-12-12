@@ -462,3 +462,46 @@ export async function remotePlayClientId(): Promise<string | null> {
   const id = await client()?.RemotePlay?.GetClientID?.();
   return typeof id === "string" && /^\d+$/.test(id) ? id : null;
 }
+
+/** Shows or hides an app's library tile (#87, a remote duplicate). Measured on the Deck
+ *  (2026-12-12): `appStore.allApps`, which the system collections ("Não Steam"…) derive from,
+ *  filters on `visible_in_game_list`; the overview is not observable, so the app map is told by
+ *  re-setting the entry. A dynamic user collection keeps its own set (`m_setApps`) and its
+ *  update skips invisible apps without removing them, so the app is taken out of those sets
+ *  too (never from a manually added list). Memory only: Steam's next overview of the app
+ *  brings its own value back, so callers re-apply. Returns false when the app is unknown. */
+export function setOverviewVisible(appid: number, visible: boolean): boolean {
+  const map = apps()?.m_mapApps;
+  const o = map?.get?.(appid);
+  if (!o) return false;
+  if (o.visible_in_game_list !== visible) {
+    o.visible_in_game_list = visible;
+    map.delete(appid);
+    map.set(appid, o);
+  }
+  for (const c of collections()?.userCollections ?? []) {
+    if (!c?.bIsDynamic || c.m_setAddedManually?.has?.(appid)) continue;
+    if (!visible && c.m_setApps?.has?.(appid)) c.m_setApps.delete(appid);
+    else if (visible && typeof c.UpdateApps === "function") c.UpdateApps([o], []);
+  }
+  return true;
+}
+
+/** Brings a running app (a stream) to the screen: what Steam's own "Conectar-se" does
+ *  (measured, #87). */
+export function showRunningApp(appid: number): void {
+  method(SteamUIStore, "SetRunningApp", "SteamUIStore.SetRunningApp")(appid);
+  const store = SteamUIStore?.m_WindowStore ?? SteamUIStore?.WindowStore;
+  method(store?.SteamUIWindows?.[0], "NavigateToRunningApp", "SteamUIWindows[0].NavigateToRunningApp")();
+}
+
+/** Whether Steam has a window for the app: a stream's window belongs to the REMOTE appid
+ *  (measured on the Deck, #87). */
+export function hasAppWindow(appid: number): boolean {
+  try {
+    const store = SteamUIStore?.m_WindowStore ?? SteamUIStore?.WindowStore;
+    return Boolean(store?.BHasAppWindow?.(appid));
+  } catch {
+    return false;
+  }
+}

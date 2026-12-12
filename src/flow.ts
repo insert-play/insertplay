@@ -834,6 +834,16 @@ const lastStates = new Map<string, RemoteGame["state"]>();
 const libraryListeners = new Set<() => void>();
 let lastCompatibilityBadgeKey = "";
 export const remoteLibraryGames = (): RemoteGame[] | null => libraryGames;
+
+/** Art of a Remote Library game, for the other device's tile of the same guid (#87). */
+export function libraryArtwork(guid: string): { artwork: Record<string, string>; toBase64: (path: string) => Promise<string> } | null {
+  const game = libraryGames?.find((g) => g.id === guid);
+  if (!game?.shortcut?.artwork) return null;
+  return {
+    artwork: game.shortcut.artwork,
+    toBase64: (path) => remoteArtworkBase64(guid, (path.split("/").pop() ?? "").split(".")[0]),
+  };
+}
 export function onRemoteLibraryChange(callback: () => void): () => void {
   libraryListeners.add(callback);
   return () => void libraryListeners.delete(callback);
