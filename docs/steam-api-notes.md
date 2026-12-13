@@ -484,5 +484,5 @@ What `src/playtime.ts` and `src/playtime-model.ts` rely on. Deck: in-memory wrap
 | Plugins of the Machine (PlayCount, SteamGridDB) | `GetPlaytime` and `RegisterForAppDetails` still `[native code]` there: neither wraps them. |
 | Sharing | Same storage as the Remote Play signal (above): key `insertplay-playtime.<clientid>`, 29 games = 2.9 KB. Per Steam account, like the counts themselves. |
 
-Not measured yet: whether the client device of a Remote Play stream also counts playtime on its local shortcut (the host runs the game and counts it). The plugin does not publish anything at a stream's end.
+| Remote Play stream (user test, 2026-12-13: Alan Wake 2, ~20 min from the Machine to the Deck) | Only the host counts: the Machine went 757 → 778 minutes and republished at the close. On the Deck the local shortcut (`2637164141`) stayed at 0 minutes and never played, and the Machine's remote appid (`2250852920`) got `rtLastTimePlayed` but 0 minutes. The Deck's page showed 778 (0 + 778): no double count. The remote appid is not a plugin shortcut, so the plugin ignores it. |
 
