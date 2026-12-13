@@ -49,6 +49,7 @@ import {
   addShortcut,
   appIcon,
   appName,
+  appKind,
   applyArtwork,
   currentSteamId,
   currentCompatibilityPlatform,
@@ -67,12 +68,14 @@ import {
   setHidden,
   setShortcutIcon,
   setSteamLaunchOptions,
+  shortcutExe,
   shortcutExists,
   updateShortcut,
   waitForApp,
   waitForLibrary,
 } from "./steam";
-import { showBadges, showCompatibility } from "./steam-badges";
+import { showBadges, showCompatibility, showPlatforms } from "./steam-badges";
+import { createPlatformLookup } from "./platform-model";
 import { setTabApps } from "./library-tabs";
 import { setStorageLibrary } from "./storage";
 import {
@@ -130,6 +133,8 @@ interface ShortcutSource {
   icon?: string | null;
   raGameId: number | null;
   raSubsetIds: number[];
+  /** `game.platform` of the manifest, for the platform badge (#108). */
+  platform: string | null;
   /** Extra fields saved in the registry record (e.g. `source: "library"`). */
   record?: Partial<RegistryRecord>;
 }
@@ -168,7 +173,7 @@ async function ensureShortcut(src: ShortcutSource, update = true): Promise<{ app
     artworkApplied = failed.length === 0;
   }
   if (src.icon) await ensureIcon(spec.appName, guid, src.icon, appid);
-  await saveRecord(guid, { appid, appName: spec.appName, artworkApplied, raGameId: src.raGameId, raSubsetIds: src.raSubsetIds, ...src.record });
+  await saveRecord(guid, { appid, appName: spec.appName, artworkApplied, raGameId: src.raGameId, raSubsetIds: src.raSubsetIds, platform: src.platform, ...src.record });
   return { appid, created };
 }
 
@@ -196,6 +201,7 @@ async function ensureCard(card: Card, launch: boolean): Promise<number | null> {
     icon: card.icon,
     raGameId,
     raSubsetIds,
+    platform: card.game?.platform ?? null,
   });
   // the inserted card wins over a remote library install of the same guid ({SD_ROOT} = the
   // card); the library spec is applied again when the card leaves
@@ -508,6 +514,34 @@ async function report(what: string, err: unknown): Promise<void> {
   toaster.toast({ title: TITLE, body: `${what} falhou: ${detail}`, duration: 10000 });
 }
 
+// ---- Platform badge (#108): the plugin's shortcuts by `game.platform` (registry, and the
+// remote library snapshot, which is fresher than the registry), Steam's own games, and other
+// shortcuts by executable (PS5 Remote Play through Asobi). Drawn on the selected cover only.
+const platformLookup = createPlatformLookup({
+  kind: appKind,
+  exe: shortcutExe,
+  changed: () => void showBadges(),
+});
+// order of the sources = priority: the library snapshot first, then the registry
+platformLookup.setOwn("library", new Map());
+platformLookup.setOwn("registry", new Map());
+
+function refreshPlatformLibrary(): void {
+  const platforms = new Map<number, string | null>();
+  for (const game of libraryGames ?? []) {
+    const appid = libraryApps.get(game.id);
+    if (appid !== undefined) platforms.set(appid, game.shortcut.game?.platform ?? null);
+  }
+  platformLookup.setOwn("library", platforms);
+  showBadges();
+}
+
+/** "Mostrar plataforma do jogo". Without `enabled`, reads the saved setting (plugin load). */
+export async function applyPlatformBadges(enabled?: boolean): Promise<void> {
+  const on = enabled ?? (await getSettings()).platformBadges ?? true;
+  showPlatforms(on ? platformLookup.lookup : null);
+}
+
 let lastBadgeError = "";
 export async function refreshBadges(): Promise<void> {
   try {
@@ -515,6 +549,8 @@ export async function refreshBadges(): Promise<void> {
     const present = new Set(cards.map((c) => c.guid).filter(Boolean));
     const steamApps = [...(steamCards?.values() ?? [])].filter((c) => c.card).flatMap((c) => c.apps);
     const shortcuts = Object.entries(registry).filter(([guid]) => present.has(guid)).map(([, record]) => record.appid);
+    // every registered shortcut, card in or out: with "Ocultar ao remover" off the game stays
+    platformLookup.setOwn("registry", new Map(Object.values(registry).map((r) => [r.appid, r.platform ?? null])));
     showBadges([...shortcuts, ...steamApps]);
     lastBadgeError = "";
   } catch (err) {
@@ -893,6 +929,7 @@ function publishLibrary(): void {
   }
   setRemoteDisplay(libraryApps.values(), display, remoteUninstallableAppids(libraryGames ?? [], libraryApps, libraryCardGuids));
   setStorageLibrary(libraryGames ?? [], libraryApps, libraryCardGuids);
+  refreshPlatformLibrary();
   refreshCompatibilityBadges();
   libraryListeners.forEach((callback) => callback());
 }
@@ -965,6 +1002,7 @@ async function syncLibraryShortcuts(games: RemoteGame[]): Promise<void> {
       icon: sc.icon,
       raGameId,
       raSubsetIds,
+      platform: sc.game?.platform ?? null,
       record: { source: "library" },
     }, libraryApplied.get(game.id) !== key);
     libraryApplied.set(game.id, key);

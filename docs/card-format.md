@@ -76,7 +76,7 @@ Optional block, at the top level next to `shortcut`, that says which game and em
 
 | Field | Meaning |
 |---|---|
-| `game.platform` | `ps1`, `ps2`, `gc`, `wii`, `wiiu`, … Lowercase letters, digits, `-` and `_`. |
+| `game.platform` | Where the game comes from, shown as the platform badge on the selected cover. Known values: `gog`, `windows`, `epic`, `gc`, `wii`, `wiiu`, `switch`, `switch2`, `ps1`, `ps2`, `ps3`, `ps5`, `xbox360`, `xboxone` (table in `src/platform-model.ts`). A recompilation or a wrapper gives the **original** platform (Longshot → `switch2`, SpeedBreaker → `xbox360`). Lowercase letters, digits, `-` and `_`; another value is accepted but shows no badge. |
 | `game.emulator` | `duckstation`, `pcsx2`, `dolphin`, `cemu`, … Same format. |
 | `game.retroAchievements.gameId` | The game's ID on retroachievements.org: the number in `retroachievements.org/game/<id>`. A JSON integer greater than 0 (not a string). Only cards with it show achievements. |
 | `game.retroAchievements.subsetGameIds` | Optional list of the game's RA subsets, e.g. `[38093]` for New Super Mario Bros. Wii's "[Subset - Multiplayer]". Each one is shown in Steam as one more achievement set, after the base game, in this order and named after the subset ("Multiplayer"). Same format as `gameId`; up to 10. Ignored without `gameId`. |

@@ -15,10 +15,14 @@
 //   restarted in a loop (SIGTRAP every ~80 s). Fix: one pass per frame and
 //   geometry read only after all writes.
 
+import type { PlatformBadge } from "./platform-model";
+import { PLATFORM_ICON_PATHS } from "./platform-icons";
+
 declare const DFL: any;
 
 const CLASS = "insertplay-badge";
 const COMPAT_CLASS = "insertplay-compatibility-badge";
+const PLATFORM_CLASS = "insertplay-platform-badge";
 const STYLE_ID = "insertplay-badge-style";
 const CAPSULES = 'div[role="gridcell"], div[role="listitem"]';
 
@@ -28,6 +32,10 @@ export type CompatibilityPlatform = "deck" | "machine";
 let appids = new Set<string>();
 let compatibility = new Map<string, Compatibility>();
 let compatibilityPlatform: CompatibilityPlatform | null = null;
+/** Platform of an appid: the badge, `null` for none, `undefined` while it is being read
+ *  (the lookup redraws when it arrives). `null` = platform badges off (setting). */
+export type PlatformLookup = (appid: number) => PlatformBadge | null | undefined;
+let platformLookup: PlatformLookup | null = null;
 let doc: Document | null = null;
 let observer: MutationObserver | null = null;
 let frame = 0;
@@ -101,6 +109,9 @@ function insertStyle(d: Document): void {
   // LEFT corner: measured on the Deck, on the focused card Steam draws the status icons
   // in the bottom-right corner, over the badge. The left one stays free, and it is also not
   // the default corner of decky-nonsteam-badges (bottom right).
+  // The platform badge (#108) sits top-left; when the SD badge moves up to that corner
+  // (`data-pos="top"`), the platform badge moves to its right: a sibling selector, so the SD
+  // badge is always inserted before it (a `:has` over the whole library cost more per change).
   style.textContent = `.${CLASS}{position:absolute;left:6px;display:flex;padding:4px;border-radius:5px;
     background:#0000002e;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
     color:#e9e9e9;z-index:9999;pointer-events:none;line-height:0}
@@ -112,7 +123,13 @@ function insertStyle(d: Document): void {
     .${COMPAT_CLASS}[data-state="approved"] .insertplay-compat-state{color:#59bf40}
     .${COMPAT_CLASS}[data-state="playable"] .insertplay-compat-state{color:#ffc82c}
     .${COMPAT_CLASS}[data-state="unknown"] .insertplay-compat-state{color:#dcdedf}
-    .${COMPAT_CLASS} .insertplay-compat-device,.${COMPAT_CLASS} .insertplay-compat-state{width:20px;height:20px}`;
+    .${COMPAT_CLASS} .insertplay-compat-device,.${COMPAT_CLASS} .insertplay-compat-state{width:20px;height:20px}
+    .${PLATFORM_CLASS}{display:flex;align-items:center;gap:3px;position:absolute;left:6px;top:6px;height:20px;
+      padding:2px 7px;box-sizing:content-box;border-radius:20px;background:rgba(0,0,0,.7);color:#dcdedf;
+      opacity:.95;z-index:9999;pointer-events:none;line-height:0}
+    .${PLATFORM_CLASS} svg{flex:none;opacity:.9}
+    .${PLATFORM_CLASS} span{font:800 11px/1 "Motiva Sans",Arial,sans-serif;letter-spacing:.02em}
+    .${CLASS}[data-pos="top"] ~ .${PLATFORM_CLASS}{left:calc(6px + clamp(20px,1.6vw,32px) + 8px + 4px)}`;
   d.head?.appendChild(style);
 }
 
@@ -143,7 +160,7 @@ function markAll(d: Document): number {
     badge.dataset.appid = appid;
     badge.dataset.pos = "bottom";
     badge.innerHTML = ICON;
-    target.appendChild(badge);
+    target.insertBefore(badge, target.querySelector(`:scope > .${PLATFORM_CLASS}`));
     badges.push(badge);
   }
 
@@ -181,6 +198,37 @@ function markAll(d: Document): number {
     target.appendChild(badge);
     compatibilityCount += 1;
   }
+  // Platform (issue #108): selected card only, like the compatibility badge, top-left.
+  let platformCount = 0;
+  for (const capsule of capsules) {
+    const existing = capsule.querySelector<HTMLElement>(`.${PLATFORM_CLASS}`);
+    const selected = capsule.matches(".gpfocuswithin") || Boolean(capsule.querySelector(".gpfocuswithin"));
+    const appid = selected && platformLookup ? appidOf(capsule) : null;
+    // `undefined` (still reading) keeps whatever is there until the lookup redraws
+    const platform = appid ? platformLookup?.(Number(appid)) : null;
+    if (platform === undefined) continue;
+    if (!appid || !platform) {
+      existing?.remove();
+      continue;
+    }
+    const img = capsule.querySelector("img");
+    const target = (img?.parentElement ?? capsule) as HTMLElement;
+    if (existing && existing.parentElement === target && existing.dataset.appid === appid && existing.dataset.platform === platform.id) {
+      platformCount += 1;
+      continue;
+    }
+    existing?.remove();
+    if (getComputedStyle(target).position === "static") target.style.position = "relative";
+    const badge = d.createElement("div");
+    badge.className = PLATFORM_CLASS;
+    badge.dataset.appid = appid;
+    badge.dataset.platform = platform.id;
+    badge.title = `Plataforma: ${platform.name}`;
+    badge.setAttribute("aria-label", badge.title);
+    badge.innerHTML = platformMarkup(d, platform);
+    target.appendChild(badge);
+    platformCount += 1;
+  }
   // Geometry only after all writes: interleaving "insert badge / read rect" forces
   // a layout recalculation per badge. That is what froze the Steam Machine.
   // Measures the CAPSULE, not the badge: that way the right corner comes out of the same
@@ -203,7 +251,48 @@ function markAll(d: Document): number {
   }
   // bottom corner clipped (home screen): the badge moves up to the top corner
   for (const [badge, pos] of positions) if (badge.dataset.pos !== pos) badge.dataset.pos = pos;
-  return badges.length + compatibilityCount;
+  return badges.length + compatibilityCount + platformCount;
+}
+
+/** Icon viewBox cropped to the drawing, by icon name. Simple Icons draw every logo inside
+ *  0 0 24 24, so a wordmark (Wii U) would be a thin strip; cropped, it fills the height and
+ *  the width follows. Measured once per icon with getBBox, the first time it is shown. */
+const viewBoxes = new Map<string, { box: string; ratio: number }>();
+function viewBoxOf(d: Document, icon: string, paths: string[]): { box: string; ratio: number } {
+  const known = viewBoxes.get(icon);
+  if (known) return known;
+  const NS = "http://www.w3.org/2000/svg";
+  const probe = d.createElementNS(NS, "svg");
+  probe.setAttribute("style", "position:absolute;left:-9999px;top:0;width:24px;height:24px");
+  for (const path of paths) {
+    const el = d.createElementNS(NS, "path");
+    el.setAttribute("d", path);
+    probe.appendChild(el);
+  }
+  d.body.appendChild(probe);
+  let measured = { box: "0 0 24 24", ratio: 1 };
+  try {
+    const b = probe.getBBox();
+    if (b.width > 0 && b.height > 0) {
+      measured = { box: [b.x, b.y, b.width, b.height].map((n) => n.toFixed(2)).join(" "), ratio: b.width / b.height };
+    }
+  } finally {
+    probe.remove();
+  }
+  viewBoxes.set(icon, measured);
+  return measured;
+}
+
+function platformMarkup(d: Document, platform: PlatformBadge): string {
+  const paths = PLATFORM_ICON_PATHS[platform.icon] ?? [];
+  const { box, ratio } = viewBoxOf(d, platform.icon, paths);
+  const height = platform.height;
+  const width = Math.min(54, Math.max(height, height * ratio));
+  const svg =
+    `<svg viewBox="${box}" style="width:${width.toFixed(1)}px;height:${height}px" aria-hidden="true">` +
+    paths.map((path) => `<path fill="currentColor" d="${path}"/>`).join("") +
+    "</svg>";
+  return svg + (platform.suffix ? `<span>${platform.suffix}</span>` : "");
 }
 
 function attach(d: Document): void {
@@ -232,7 +321,7 @@ function detach(): void {
   if (frame) cancelAnimationFrame(frame);
   frame = 0;
   try {
-    doc?.querySelectorAll(`.${CLASS}, .${COMPAT_CLASS}`).forEach((b) => b.remove());
+    doc?.querySelectorAll(`.${CLASS}, .${COMPAT_CLASS}, .${PLATFORM_CLASS}`).forEach((b) => b.remove());
     doc?.getElementById(STYLE_ID)?.remove();
   } catch {
     // the window may already be closed
@@ -293,6 +382,14 @@ export function showCompatibility(entries: Iterable<readonly [number, Compatibil
   return draw();
 }
 
+/** Turns the platform badges on with `lookup`, or off with `null`, and redraws. */
+export function showPlatforms(lookup: PlatformLookup | null): number {
+  if (stopped) return 0;
+  platformLookup = lookup;
+  retries = 0;
+  return draw();
+}
+
 /** Removes badges, style and observer. Without this, the observer and style survive a
  *  plugin reload in the library document. */
 export function stopBadges(): void {
@@ -303,4 +400,5 @@ export function stopBadges(): void {
   appids = new Set();
   compatibility = new Map();
   compatibilityPlatform = null;
+  platformLookup = null;
 }

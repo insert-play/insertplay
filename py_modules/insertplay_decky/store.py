@@ -152,7 +152,14 @@ class SteamSaveSelections:
 
 
 # savesSync / savesBackup: save sync through the remote library (#63), global for now (#68).
-DEFAULT_SETTINGS = {"onInsert": "launch", "hideRemoved": True, "savesSync": False, "savesBackup": True}
+# platformBadges: platform badge on the selected game (#108).
+DEFAULT_SETTINGS = {
+    "onInsert": "launch",
+    "hideRemoved": True,
+    "savesSync": False,
+    "savesBackup": True,
+    "platformBadges": True,
+}
 # Settings that take one value from a list, not any value of the default's type.
 SETTING_CHOICES = {"onInsert": ("none", "page", "launch")}
 

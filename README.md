@@ -6,6 +6,7 @@ A [Decky Loader](https://decky.xyz/) plugin that turns SD cards into game cartri
 
 - **Insert an InsertPlay card** and its game shows up in the Steam library with the card's own artwork and, depending on "Ao inserir", its page opens or the game starts. **Remove the card** and the shortcut is hidden.
 - **SD card badge** on the covers of every game on the inserted card: InsertPlay shortcuts and Steam games installed in a library on the card.
+- **Platform badge** on the selected cover: Steam for Steam's own games, and the platform of an InsertPlay game from its card's `game.platform` (GOG, Windows, Epic, GameCube, Wii, Wii U, Switch, Switch 2, PS1–PS3, PS5, Xbox 360, Xbox One). PS5 Remote Play shortcuts made by Asobi get the PS5 badge too; the shortcut itself is not touched. Icons and how to add a platform: [assets/platform-icons/](assets/platform-icons/README.md).
 - **Steam games on a card**: a card with a Steam library and no InsertPlay manifest also gets a notification when inserted and removed and, if the card has exactly one game, the same "Ao inserir" action.
 - **Portable saves**: Steam games installed on a card can keep their saves on the card, so they follow it to another device.
 - **Library tabs**: Steam lists non-Steam shortcuts only in the "Não Steam" tab. The plugin's own games (cards and remote library) also show up in "Todos os jogos" and, while the card is inserted or the remote game is installed, in "Instalados" (Game Mode, `src/library-tabs.tsx`). Other shortcuts are left alone.
@@ -62,6 +63,7 @@ Category **Biblioteca Remota**:
 Category **Geral**:
 
 - **Ocultar ao remover o cartão** (hide when the card is removed): hides the shortcut while its card is out.
+- **Mostrar plataforma do jogo** (show the game's platform, on by default): the platform badge on the selected cover.
 - **Eventos** (events): what the plugin did recently. The same log is in `~/homebrew/data/InsertPlay/events.jsonl`.
 
 ## Portable saves (Steam games on a card)
@@ -116,7 +118,7 @@ A card whose manifest declares the game's [RetroAchievements](https://retroachie
 - `src/` (frontend, runs inside Steam):
   - creates or updates the shortcut with `SteamClient.Apps.*`;
   - applies the artwork and the icon (never replacing an icon picked by the user), hides and shows the shortcut, and starts the game;
-  - draws the SD card badge on library covers (`src/steam-badges.tsx`, depends on Steam's DOM);
+  - draws the SD card, compatibility and platform badges on library covers (`src/steam-badges.tsx`, depends on Steam's DOM; platforms in `src/platform-model.ts`);
   - shows RetroAchievements progress in Steam's achievement screens (`src/achievements.ts`, patches Steam's internal stores);
   - adds its shortcuts to the "Todos os jogos" and "Instalados" library tabs (`src/library-tabs.tsx`, wraps the `/library` render; Steam's stores are not modified);
   - adds the other devices' playtime to its games' pages (`src/playtime.ts`, wraps `SteamClient.Apps.RegisterForAppDetails`; Steam's counts are not modified).

@@ -8,6 +8,8 @@
 // below works as used here. Results in docs/steam-api-notes.md; run the
 // spike again after a Steam update.
 
+import { SHORTCUT_APP_TYPE } from "./remote-play-model";
+
 declare const appStore: any;
 declare const appDetailsStore: any;
 declare const collectionStore: any;
@@ -374,17 +376,39 @@ export function runningAppids(): number[] | null {
  *  Steam loads the details, which happens when the game's page is opened. Without a cache,
  *  `SteamClient.Apps.RegisterForAppDetails` forces the load: the callback arrived in ~40 ms with
  *  `strLaunchOptions`. The text is stored per device. */
-export function launchOptions(appid: number): Promise<string | undefined> {
+export async function launchOptions(appid: number): Promise<string | undefined> {
+  const details = await appDetails(appid, (d) => typeof d?.strLaunchOptions === "string");
+  return typeof details?.strLaunchOptions === "string" ? details.strLaunchOptions : undefined;
+}
+
+/** The shortcut's executable as Steam stores it, quotes included (`undefined` = could not
+ *  tell). Measured on the Deck (2026-12-13): the app overview has no executable; loading the
+ *  details of all 36 shortcuts in parallel took 42 ms (issue #108). */
+export async function shortcutExe(appid: number): Promise<string | undefined> {
+  const details = await appDetails(appid, (d) => typeof d?.strShortcutExe === "string");
+  return typeof details?.strShortcutExe === "string" ? details.strShortcutExe : undefined;
+}
+
+/** Steam's own game (`app_type` 1), a non-Steam shortcut, or anything else (tool, demo,
+ *  soundtrack, unknown appid). */
+export function appKind(appid: number): "steam" | "shortcut" | null {
+  const type = apps()?.GetAppOverviewByAppID?.(appid)?.app_type;
+  return type === 1 ? "steam" : type === SHORTCUT_APP_TYPE ? "shortcut" : null;
+}
+
+/** The app details from `appDetailsStore` when `ready` says they are loaded, otherwise loaded
+ *  through `RegisterForAppDetails` (up to 3 s). `undefined` = could not load. */
+function appDetails(appid: number, ready: (details: any) => boolean): Promise<any | undefined> {
   try {
     const cached = typeof appDetailsStore === "undefined" ? undefined : appDetailsStore?.GetAppDetails?.(appid);
-    if (typeof cached?.strLaunchOptions === "string") return Promise.resolve(cached.strLaunchOptions);
+    if (ready(cached)) return Promise.resolve(cached);
   } catch {
     // fall through to the load
   }
   return new Promise((resolve) => {
     let registration: any = null;
     let finished = false;
-    const finish = (value: string | undefined) => {
+    const finish = (value: any) => {
       if (finished) return;
       finished = true;
       try {
@@ -395,9 +419,7 @@ export function launchOptions(appid: number): Promise<string | undefined> {
       resolve(value);
     };
     try {
-      registration = client()?.Apps?.RegisterForAppDetails?.(appid, (details: any) =>
-        finish(typeof details?.strLaunchOptions === "string" ? details.strLaunchOptions : undefined),
-      );
+      registration = client()?.Apps?.RegisterForAppDetails?.(appid, (details: any) => finish(details ?? undefined));
     } catch {
       return finish(undefined);
     }

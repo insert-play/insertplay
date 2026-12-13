@@ -11,6 +11,7 @@ import {
   onInserted,
   onRemoved,
   onSteamLibrariesChanged,
+  applyPlatformBadges,
   portableTick,
   reconcile,
   refreshCompatibilityBadges,
@@ -88,6 +89,8 @@ export default definePlugin(() => {
   // Full-screen settings, opened from the panel's category buttons (issue #53)
   addSettingsRoute();
   void reconcile();
+  // Platform badge on the selected cover (#108), unless "Mostrar plataforma do jogo" is off
+  void applyPlatformBadges().catch((err) => logAdd("error", `platform badges: ${err}`));
   // after reconcile in the queue: a card with a library guid wins
   void startLibrary().catch(() => undefined);
   // initial library snapshot, even if Steam stops calling the callback on registration
