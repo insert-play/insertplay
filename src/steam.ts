@@ -531,3 +531,61 @@ export function mainRunningAppid(): number | null {
 export function requestIconData(appid: number): void {
   client()?.Apps?.RequestIconDataForApp?.(appid);
 }
+
+/** Steam's own playtime of an app on this device. Measured on the Deck (2026-12-13): for a
+ *  shortcut `GetPlaytime` is async and gives `{nPlaytimeForever, nPlaytimeLastTwoWeeks,
+ *  rtLastTimePlayed}` (minutes, seconds); the overview's `minutes_playtime_forever` is 0 for
+ *  every shortcut. While the game runs the count goes up once a minute. */
+export async function localPlaytime(appid: number): Promise<{ minutes: number; last: number }> {
+  const p = await method(client()?.Apps, "GetPlaytime", "SteamClient.Apps.GetPlaytime")(appid);
+  return { minutes: Number(p?.nPlaytimeForever) || 0, last: Number(p?.rtLastTimePlayed) || 0 };
+}
+
+/** Lets `adjust` change an app's details before Steam's store gets them. Measured on the Deck
+ *  (2026-12-13): the game page's "TEMPO DE JOGO" / "ÚLTIMA SESSÃO" come from
+ *  `appDetailsStore` (`nPlaytimeForever`, `rtLastTimePlayed`), fed by
+ *  `SteamClient.Apps.RegisterForAppDetails(appid, cb)` — never from `GetPlaytime`. The store
+ *  registers when a page (or anything else) first asks for the app and unregisters when the
+ *  last user leaves; every callback brings a fresh plain object (one at registration, one when
+ *  a game closes with the new count). Returns the undo. */
+export function wrapAppDetails(adjust: (appid: number, details: any) => void): () => void {
+  const owner = client()?.Apps;
+  const orig = owner?.RegisterForAppDetails;
+  if (typeof orig !== "function") throw new Error("Steam method missing: SteamClient.Apps.RegisterForAppDetails");
+  const wrapped = (appid: any, callback: any, ...rest: any[]) => {
+    if (typeof callback !== "function") return orig.call(owner, appid, callback, ...rest);
+    const id = Number(appid);
+    return orig.call(
+      owner,
+      appid,
+      (details: any, ...more: any[]) => {
+        if (details && typeof details === "object") {
+          try {
+            adjust(id, details);
+          } catch {
+            // Steam's value is shown as is
+          }
+        }
+        return callback(details, ...more);
+      },
+      ...rest,
+    );
+  };
+  owner.RegisterForAppDetails = wrapped;
+  return () => {
+    if (owner.RegisterForAppDetails === wrapped) owner.RegisterForAppDetails = orig;
+  };
+}
+
+/** Makes `appDetailsStore` ask Steam again for an app it is watching (an open game page), so
+ *  the current `wrapAppDetails` applies. Measured: a new registration is answered at once with
+ *  the details. An app nobody watches is left alone: its next registration goes through the
+ *  wrap anyway. */
+export function refreshAppDetails(appid: number): void {
+  const store = typeof appDetailsStore === "undefined" ? null : appDetailsStore;
+  const entry = store?.m_mapAppData?.get?.(appid);
+  if (!entry || !(entry.cRegistered > 0) || typeof store.AppDetailsChanged !== "function") return;
+  const apps = client()?.Apps;
+  entry.hAppDetails?.unregister?.();
+  entry.hAppDetails = method(apps, "RegisterForAppDetails", "SteamClient.Apps.RegisterForAppDetails")(appid, store.AppDetailsChanged);
+}

@@ -23,6 +23,7 @@ import { installLibraryTabs, patchLibraryTabs, stopLibraryTabs } from "./library
 import { addSettingsRoute, removeSettingsRoute } from "./panel/route";
 import { Panel } from "./panel/summary";
 import { isStreamEnd, isStreamStart, onLocalGameStarted, setArtworkSource, startRemotePlay, stopRemotePlay } from "./remote-play";
+import { onPlaytimeGameClosed, startPlaytime, stopPlaytime } from "./playtime";
 import { installRemoteSteam, stopRemoteSteam } from "./remote-steam";
 import { notifyNewerPackage } from "./selfupdate";
 import { onAppLifetime, onInstallFoldersChanged, onSteamAccountChanged } from "./steam";
@@ -67,6 +68,7 @@ export default definePlugin(() => {
     // a stream from this device runs the game elsewhere: no save sync or achievements here
     if (running ? isStreamStart(appid) : isStreamEnd(appid)) return;
     if (running) onLocalGameStarted(appid);
+    else onPlaytimeGameClosed(appid);
     void (running ? onGameStarted(appid) : onGameClosed(appid)).catch((err) =>
       logAdd("error", `game ${running ? "start" : "close"} ${appid}: ${err}`),
     );
@@ -78,6 +80,8 @@ export default definePlugin(() => {
   // installed on the account's other devices. After installRemoteSteam (overview hook).
   setArtworkSource(libraryArtwork);
   void startRemotePlay();
+  // Playtime of every device on the game page: published next to the Remote Play signal
+  void startPlaytime();
   installStorage(remoteSteamHandlers);
   const storagePatch = routerHook.addPatch("/settings", (tree: unknown) => patchStorage(tree));
   const remoteState = addEventListener("remote_state", () => void refreshLibrary());
@@ -105,6 +109,7 @@ export default definePlugin(() => {
       stopAppLifetime();
       removeEventListener("remote_state", remoteState);
       stopRemotePlay();
+      stopPlaytime();
       stopRemoteSteam();
       routerHook.removePatch("/settings", storagePatch);
       stopStorage();

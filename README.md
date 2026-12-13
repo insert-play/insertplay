@@ -9,6 +9,7 @@ A [Decky Loader](https://decky.xyz/) plugin that turns SD cards into game cartri
 - **Steam games on a card**: a card with a Steam library and no InsertPlay manifest also gets a notification when inserted and removed and, if the card has exactly one game, the same "Ao inserir" action.
 - **Portable saves**: Steam games installed on a card can keep their saves on the card, so they follow it to another device.
 - **Library tabs**: Steam lists non-Steam shortcuts only in the "Não Steam" tab. The plugin's own games (cards and remote library) also show up in "Todos os jogos" and, while the card is inserted or the remote game is installed, in "Instalados" (Game Mode, `src/library-tabs.tsx`). Other shortcuts are left alone.
+- **Playtime on every device**: the game page of a card or remote library game shows the playtime and last session of every device with the plugin on the same Steam account (3 h on the Deck + 4 h on the Machine = 7 h on both). Steam's own per-device counts are never changed; the plugin shares them through Steam's cloud config storage (`src/playtime.ts`).
 - No Steam restart needed for any of this.
 
 > The plugin UI is in Brazilian Portuguese for now. Translation is tracked in [#21](https://github.com/insert-play/insertplay/issues/21). This README gives each UI label in Portuguese with its meaning.
@@ -117,7 +118,8 @@ A card whose manifest declares the game's [RetroAchievements](https://retroachie
   - applies the artwork and the icon (never replacing an icon picked by the user), hides and shows the shortcut, and starts the game;
   - draws the SD card badge on library covers (`src/steam-badges.tsx`, depends on Steam's DOM);
   - shows RetroAchievements progress in Steam's achievement screens (`src/achievements.ts`, patches Steam's internal stores);
-  - adds its shortcuts to the "Todos os jogos" and "Instalados" library tabs (`src/library-tabs.tsx`, wraps the `/library` render; Steam's stores are not modified).
+  - adds its shortcuts to the "Todos os jogos" and "Instalados" library tabs (`src/library-tabs.tsx`, wraps the `/library` render; Steam's stores are not modified);
+  - adds the other devices' playtime to its games' pages (`src/playtime.ts`, wraps `SteamClient.Apps.RegisterForAppDetails`; Steam's counts are not modified).
 - Registry `guid → appid` in `~/homebrew/settings/InsertPlay/registry.json`.
 
 The plugin relies on undocumented Steam client APIs (`SteamClient.*`); the calls in use and how they were measured are in [docs/steam-api-notes.md](docs/steam-api-notes.md). A Steam update can break them.
