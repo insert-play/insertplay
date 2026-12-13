@@ -41,6 +41,7 @@ import {
 } from "./backend";
 import { RemoteDisplay, setRemoteDisplay } from "./remote-steam";
 import { publishInstalled } from "./remote-play";
+import { setPlaytimeGames } from "./playtime";
 import { InstalledGame } from "./remote-play-model";
 import { applyRemoteGameResult, remoteUninstallableAppids } from "./remote-menu";
 import {
@@ -557,9 +558,12 @@ async function readTabs(): Promise<void> {
     // Remote Play signal (#103): the other device hides "Transmitir" for what is not here.
     // A library game while the library list is unknown is left out (unknown = Steam's own).
     const signal: InstalledGame[] = [];
+    // Playtime shared between devices: every shortcut of the plugin, installed or not
+    const playtime: { guid: string; appid: number }[] = [];
     for (const [guid, record] of Object.entries(registry)) {
       if (!record?.appid || !shortcutExists(record.appid)) continue;
       all.add(record.appid);
+      playtime.push({ guid, appid: record.appid });
       const here = present.has(guid) || installedRemote.has(guid);
       if (here) installed.add(record.appid);
       if (here || record.source !== "library" || libraryGames !== null) {
@@ -567,6 +571,7 @@ async function readTabs(): Promise<void> {
       }
     }
     publishInstalled(signal);
+    setPlaytimeGames(playtime);
     for (const game of libraryGames ?? []) {
       const appid = libraryApps.get(game.id);
       const compatibility = platform === "deck"
