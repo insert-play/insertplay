@@ -26,7 +26,7 @@ import {
   writePackageToCard,
 } from "../backend";
 import { shownAppids } from "../achievements";
-import { applyHideRemoved, clearAchievements, loadAllAchievements } from "../flow";
+import { applyHideRemoved, applyPlatformBadges, clearAchievements, loadAllAchievements } from "../flow";
 import { InstallType, installFromCard } from "../selfupdate";
 import { SecretField, failed, useRefresh } from "./common";
 
@@ -281,6 +281,19 @@ export function GeneralPage() {
               void setSetting("hideRemoved", value)
                 .then(setSettings)
                 .then(applyHideRemoved)
+            }
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Mostrar plataforma do jogo"
+            description="Ícone da plataforma (Steam, GOG, PS2, Wii U…) no jogo selecionado da biblioteca."
+            checked={settings?.platformBadges ?? true}
+            disabled={!settings}
+            onChange={(value) =>
+              void setSetting("platformBadges", value)
+                .then(setSettings)
+                .then(() => applyPlatformBadges(value))
             }
           />
         </PanelSectionRow>

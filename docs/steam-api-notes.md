@@ -486,3 +486,13 @@ What `src/playtime.ts` and `src/playtime-model.ts` rely on. Deck: in-memory wrap
 
 | Remote Play stream (user test, 2026-12-13: Alan Wake 2, ~20 min from the Machine to the Deck) | Only the host counts: the Machine went 757 → 778 minutes and republished at the close. On the Deck the local shortcut (`2637164141`) stayed at 0 minutes and never played, and the Machine's remote appid (`2250852920`) got `rtLastTimePlayed` but 0 minutes. The Deck's page showed 778 (0 + 778): no double count. The remote appid is not a plugin shortcut, so the plugin ignores it. |
 
+
+## Platform badge (issue #108, measured 2026-12-13, SteamOS 3.9.8, Decky v3.3.1)
+
+| What | Result |
+|---|---|
+| Executable of a shortcut in the app overview | Not there: `appStore.GetAppOverviewByAppID` of a PS5 Remote Play shortcut made by Asobi has no exe field (`app_type` 1073741824, `canonicalAppType` 1). |
+| `SteamClient.Apps.RegisterForAppDetails(appid, cb)` for every shortcut | 36 shortcuts in parallel on the Deck: 42 ms. `strShortcutExe` is the quoted path, e.g. `"/home/deck/.local/share/Steam/steamapps/common/Asobi/asobideck"`; the 2 Asobi shortcuts found. The plugin reads it only for the selected shortcut that is not its own, once per appid (`shortcutExe` in `src/steam.ts`). |
+| Steam's own game | `app_type` 1 in the overview (384 on the Deck). Tools (4), demos, soundtracks (8192…) get no badge. |
+| Size on the TV | The Steam Machine at 3840×2160 runs Big Picture at `devicePixelRatio` 3.36: the 20 px badge keeps the same size relative to the cover as on the Deck, so one set of heights serves both. |
+| Focus | The selected cover has `.gpfocuswithin`, as for the compatibility badge; the existing observer (`class` attribute changes, one pass per frame) moves the badge with the focus. Measured with trusted key presses over CDP (`Input.dispatchKeyEvent` on the Big Picture tab), which also switch Steam's button hints to the keyboard until the next gamepad input. |

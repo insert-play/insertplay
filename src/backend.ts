@@ -39,6 +39,8 @@ export interface RegistryRecord {
   raGameId?: number | null;
   /** RetroAchievements subsets of the card (issue #30), shown as more achievement sets. */
   raSubsetIds?: number[] | null;
+  /** `game.platform` of the card or remote game, for the platform badge (#108). `null` = none. */
+  platform?: string | null;
   /** "library": the shortcut of a remote library game (#45). It is never hidden for a missing
    *  card while the game is in the library; a card with the same guid uses the same shortcut. */
   source?: "library";
@@ -56,6 +58,8 @@ export interface Settings {
   savesSync: boolean;
   /** Keep the replaced save as a backup on the server: "Guardar backup dos saves". */
   savesBackup: boolean;
+  /** Platform badge on the selected game (#108): "Mostrar plataforma do jogo". */
+  platformBadges: boolean;
 }
 
 export interface LogEntry {

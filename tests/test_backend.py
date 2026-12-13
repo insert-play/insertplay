@@ -288,12 +288,13 @@ def test_registry_migration_starts_with_one_account(tmp_path):
     assert reg.all("385089570") == {}
 
 
-SAVES = {"savesSync": False, "savesBackup": True}
+# defaults of the settings added after onInsert / hideRemoved
+LATER = {"savesSync": False, "savesBackup": True, "platformBadges": True}
 
 
 def test_settings_reject_unknown_key_and_wrong_type(tmp_path):
     s = Settings(str(tmp_path / "settings.json"))
-    assert s.all() == {"onInsert": "launch", "hideRemoved": True, **SAVES}
+    assert s.all() == {"onInsert": "launch", "hideRemoved": True, **LATER}
     for choice in ("none", "page", "launch"):
         assert s.set("onInsert", choice)["onInsert"] == choice
     assert s.set("hideRemoved", False)["hideRemoved"] is False
@@ -309,7 +310,17 @@ def test_settings_reject_unknown_key_and_wrong_type(tmp_path):
     assert s.set("savesSync", True)["savesSync"] is True
     with pytest.raises(ValueError):
         s.set("savesBackup", "yes")
-    assert s.all() == {"onInsert": "launch", "hideRemoved": False, **SAVES, "savesSync": True}
+    assert s.all() == {"onInsert": "launch", "hideRemoved": False, **LATER, "savesSync": True}
+
+
+def test_settings_platform_badges_toggle(tmp_path):
+    s = Settings(str(tmp_path / "settings.json"))
+    assert s.all()["platformBadges"] is True
+    assert s.set("platformBadges", False)["platformBadges"] is False
+    assert Settings(str(tmp_path / "settings.json")).all()["platformBadges"] is False
+    for bad in ("off", 0, None):
+        with pytest.raises(ValueError):
+            s.set("platformBadges", bad)
 
 
 @pytest.mark.parametrize(
@@ -320,9 +331,9 @@ def test_settings_migrate_auto_launch(tmp_path, stored, expected):
     path = tmp_path / "settings.json"
     path.write_text(json.dumps({**stored, "hideRemoved": False}), encoding="utf-8")
     s = Settings(str(path))
-    assert s.all() == {"onInsert": expected, "hideRemoved": False, **SAVES}
+    assert s.all() == {"onInsert": expected, "hideRemoved": False, **LATER}
     s.set("hideRemoved", True)
-    assert json.loads(path.read_text(encoding="utf-8")) == {"onInsert": expected, "hideRemoved": True, **SAVES}
+    assert json.loads(path.read_text(encoding="utf-8")) == {"onInsert": expected, "hideRemoved": True, **LATER}
 
 
 def test_settings_new_key_wins_over_old_and_bad_values_fall_back(tmp_path):
@@ -330,7 +341,7 @@ def test_settings_new_key_wins_over_old_and_bad_values_fall_back(tmp_path):
     path.write_text(json.dumps({"autoLaunch": True, "onInsert": "page"}), encoding="utf-8")
     assert Settings(str(path)).all()["onInsert"] == "page"
     path.write_text(json.dumps({"onInsert": "open", "hideRemoved": "no"}), encoding="utf-8")
-    assert Settings(str(path)).all() == {"onInsert": "launch", "hideRemoved": True, **SAVES}
+    assert Settings(str(path)).all() == {"onInsert": "launch", "hideRemoved": True, **LATER}
 
 
 def test_event_log_tail_is_newest_first_and_trimmed(tmp_path):
