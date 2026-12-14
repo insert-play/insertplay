@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "py_modules"))
 sys.path.insert(0, os.path.join(HERE, "..", "server", "saves"))
 
 import saves_server as ss  # noqa: E402
-from insertplay_decky.saves import install, launch, snapshot, strategies, sync  # noqa: E402
+from insertplay_decky.saves import cli, install, launch, snapshot, strategies, sync  # noqa: E402
 from insertplay_decky.saves import client as http  # noqa: E402
 
 TOKEN = "s" * 40
@@ -900,3 +900,15 @@ def test_global_steam_selection_uses_strategy_metadata(server):
     assert stored == {"strategy": "steam-userdata", "syncEnabled": True}
     client.put_steam_selection(12200, False)
     assert client.steam_selection(12200) is False
+
+
+def test_cli_exit_codes(server, tmp_path, monkeypatch, capsys):
+    """3 = no sync this time (the wrapper runs the game directly), else 0: never a crash."""
+    deck = Device(tmp_path, "deck", server.url, TD6)
+    write(deck.root, "duckstation/memcards/a", "1")
+    monkeypatch.setenv("INSERTPLAY_HOME", deck.paths.home)
+    assert cli.main(["pull", KEY, deck.root]) == 0
+    assert cli.main(["push", KEY, deck.root, "--locked"]) == 0
+    sync.write_config(deck.paths, server.url, TOKEN, False, True, "deck")
+    assert cli.main(["pull", KEY, deck.root]) == 3
+    assert cli.main(["push", KEY, deck.root, "--wait", "0"]) == 3

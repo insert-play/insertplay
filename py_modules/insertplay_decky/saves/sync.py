@@ -26,6 +26,9 @@ KEY_RE = re.compile(r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 DEVICE_RE = re.compile(r"[^A-Za-z0-9._-]")
 IDENTITY = "shortcut-identity.json"
+# results that leave the game without sync this time (the wrapper runs the game directly);
+# cli.py exits 3 on them. Lost in d22b017: every CLI run then ended in an AttributeError
+SKIP = ("disabled", "wrong_card", "no_strategy", "busy")
 STEAM_KEY_RE = re.compile(r"^steam-([0-9]{1,10})$")
 
 
