@@ -560,13 +560,15 @@ The plugin also uploads when Steam reports the game closed, as a safety net. The
 |---|---|
 | `~/.local/share/insertplay/bin/insertplay-run` | The wrapper (bash). |
 | `~/.local/share/insertplay/lib/` | `insertplay-saves.py` and a copy of `py_modules/insertplay_decky/saves/` as `insertplay_saves/`, run with the system `python3 -I`. |
-| `~/.local/share/insertplay/saves/config.json` | Server URL and token, `sync`, `backup`, device name (mode `0600`). Written by the plugin from its settings. |
+| `~/.local/share/insertplay/saves/config.json` | Server URL and token, `sync`, `backup`, device name, `proxy` (the plugin's Tailscale proxy, or `null`; see [Access from outside home](#access-from-outside-home)) (mode `0600`). Written by the plugin from its settings. |
 | `~/.local/share/insertplay/saves/state/<key>.json` | `lastLocalHash`, `lastServerHash`, `lastRev`, `pending`, the game folder last used and the strategy last read from the server or inferred (used offline). |
 | `~/.local/share/insertplay/saves/hints/<key>.json` | `{"saves": <block or null>}` from the index for each library game, rewritten at plugin load, on every successful index refresh and on a server change. `null`: the index has no block, so the installed one is ignored too (the server's `strategy.json` or inference decide). A game out of the index has no hint. |
 | `~/.local/share/insertplay/saves/last/<key>.json` | Result of the last operation (`op`, `result`, `message`, `at`, `strategy`, `source`, `hash`, `rev`…). |
 | `~/.local/share/insertplay/saves/sync.log` | One line per operation. |
 
 The plugin rewrites the wrapper and the module at load when their content changed.
+
+On Steam's "Sair do jogo" the wrapper uploads only from the detached `systemd-run` unit; the push inside the game's scope runs only when the game quit by itself (no signal) or when that unit could not start. With a slow network (the VPN relay, ~300 ms) the in-scope push was killed with the scope after the server had stored the save, and the detached push then sent it again and logged `unchanged` (#113).
 
 ### RPCs
 
@@ -588,3 +590,41 @@ A selected game uses the existing save server key `steam-<appid>` and synchroniz
 Enabling a game writes the same `insertplay-run` wrapper into that native app's Steam launch options and immediately runs the first pull. With no server save, the current local or SD-card save is uploaded. With an existing server save, the normal first-sync policy is used: the server copy wins and the local loser is kept in backups when it fits, so a freshly installed profile cannot replace established progress. The panel shows the migration result and later lifecycle results.
 
 Portable saves and remote saves can run together. In `userdata` mode the Steam profile path itself is a link into the card; in `prefix` mode its parent prefix is the link. Remote save scanning resolves through that same logical path and writes to the card copy that the game uses. Portable migration/link maintenance and remote synchronization share the existing `steam-<appid>` `flock`: a busy operation defers safely rather than moving or replacing a profile mid-sync. Enabling, disabling or removing the launch hook never deletes the card copy or the server save.
+
+## Access from outside home
+
+Issue #111 (MVP), measured in the POC #110. The server does not change: on the BeaglePlay Tailscale is installed by hand ([server/README.md](../server/README.md#tailscale-access-from-outside-home)). The Deck uses **only the server's VPN address** (`http://100.x.y.z:8080/`), at home and away; the saves and the library share that URL, so both work from anywhere. The address list (LAN first), Headscale, a backup VPN and per-device tokens are #112.
+
+### The plugin's Tailscale
+
+Installed, logged in and removed from the panel ("Biblioteca Remota" → "Acesso de fora de casa"), without root:
+
+| What | Where |
+|---|---|
+| `tailscale` and `tailscaled` of a pinned release (`vpn.VERSION`) | `~/.local/share/insertplay/tailscale/bin/`. Downloaded from pkgs.tailscale.com and installed only if the sha256 matches `vpn.SHA256`. Updating Tailscale = a new plugin version. |
+| Node state | `~/.local/share/insertplay/tailscale/state/` |
+| Unit | `~/.config/systemd/user/insertplay-tailscaled.service`, enabled in `default.target`: `tailscaled --tun=userspace-networking --socket=%t/insertplay-tailscaled.sock --outbound-http-proxy-listen=127.0.0.1:41080`. Game mode opens the `deck` session by itself, so it starts ~10 s after boot without `linger`. |
+| Login | `tailscale up --json --reset --accept-dns=false --hostname=<hostname>` in its own unit (`insertplay-tailscale-login`), alive until the device is authorized; its JSON (`AuthURL` and `QR`, a PNG data URL) goes to `tailscale/login.json` and the panel shows the link and the QR code. |
+| Logs | `~/.local/share/tailscale/`, created by `tailscaled` by itself. |
+
+"Remover Tailscale" logs out, disables and deletes the unit, and deletes both folders; the machine still has to be deleted in the Tailscale admin panel.
+
+The plugin runs `systemctl --user` and `systemd-run --user` with `XDG_RUNTIME_DIR=/run/user/<uid>`, the session bus address and without the `LD_LIBRARY_PATH` of Decky's bundle.
+
+### HTTP clients
+
+In userspace mode the 100.x addresses are not routable by the system. With the plugin's Tailscale installed, both clients (`remote_library._Http` and `saves/client.py`, which the wrapper also uses) open a server whose host is an IPv4 address in `100.64.0.0/10` through `127.0.0.1:41080` with `set_tunnel` (HTTP `CONNECT`). The token travels inside the tunnel; the host checks (no redirects, no other host) stay on the server's URL. Any other host connects directly, as before. With `tailscaled` stopped the connection is refused: the library answers `unreachable` and the saves `offline` (the game opens with the local save, the upload stays pending and the retry loop sends it once the VPN is back).
+
+### RPCs
+
+| Method | Returns |
+|---|---|
+| `vpn_status(probe)` | `{installed, version, active, state, hostname, ips, login: {running, authUrl, qr, error}, server}`. `state`: `not_installed`, `stopped`, `starting`, `needs_login`, `needs_auth`, `running`. `server` (only with a VPN server URL and `running`): `{host, name, state, relay, addr, ms}` with `state` `direct`, `relay`, `idle`, `offline` or `missing`; `probe` pings the server first (`ms`). |
+| `vpn_install()` / `vpn_start()` / `vpn_login()` | `{ok: true, status}` or `{ok: false, message}`. |
+| `vpn_remove()` | `{ok, left}`: `left` lists what could not be deleted. |
+
+### Known costs (measured in #110)
+
+- At home a download through the VPN is as fast as the LAN (31–36 MB/s), but `tailscaled` takes almost two of the BeaglePlay's four cores.
+- Away, the ceiling is the home upload (11–16 MB/s) or the Deck's network: 0.7 MB/s on the 4G measured (enough for saves, slow for games).
+- With CGNAT at home, the 4G connection always went through Tailscale's São Paulo relay (~300 ms).

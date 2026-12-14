@@ -174,6 +174,35 @@ curl -s -H "$AUTH" "$URL/saves/$G/meta"                                        #
 # then remove the test folder on the server: rm -r "$INSERTPLAY_SAVES/$G"
 ```
 
+## Tailscale: access from outside home
+
+Optional (issue #111): lets the Deck reach this server from anywhere without opening a port at home (there is CGNAT anyway). The server itself does not change; Caddy answers on the VPN address like on the LAN. On the Deck the plugin installs its own Tailscale from the panel ([docs/remote-library.md](../docs/remote-library.md#access-from-outside-home)).
+
+Install on the board (Debian 11 arm64, official package; measured in #110 with 1.106.5):
+
+```sh
+curl -fsSL https://pkgs.tailscale.com/stable/debian/bullseye.noarmor.gpg | sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null
+curl -fsSL https://pkgs.tailscale.com/stable/debian/bullseye.tailscale-keyring.list | sudo tee /etc/apt/sources.list.d/tailscale.list
+sudo apt-get update && sudo apt-get install -y tailscale
+sudo tailscale up --accept-dns=false --hostname=beagleplay   # open the printed link and authorize
+tailscale ip -4                                              # the 100.x address for the Deck
+```
+
+- `--accept-dns=false` keeps `/etc/resolv.conf` as it is (Docker's DNS depends on it).
+- On the Deck, use `http://<100.x>:8080/` as the server address. Not the `fd7a:…` IPv6 one: Docker publishes 8080 only on IPv4.
+- Costs: a download through the VPN takes almost two of the board's four cores (`tailscaled` at 175–207% at 31–36 MB/s); from outside, the ceiling is the home upload (11–16 MB/s).
+
+Uninstall:
+
+```sh
+sudo tailscale logout
+sudo apt-get purge -y tailscale tailscale-archive-keyring
+sudo rm -f /etc/apt/sources.list.d/tailscale.list /usr/share/keyrings/tailscale-archive-keyring.gpg
+sudo rm -rf /var/lib/tailscale
+```
+
+Then delete the machine in login.tailscale.com/admin/machines.
+
 ## Without Compose v2
 
 Debian 11 (Bullseye) has no Compose v2 package, only `docker-compose` 1.25, which does not read this `docker-compose.yml` (long bind syntax with `create_host_path`, `profiles`). Run the same containers with plain `docker run` instead, with the same settings as the compose file. Two small scripts next to `server/` (with `server/.env` loaded by them) are enough:

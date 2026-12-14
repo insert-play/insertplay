@@ -372,7 +372,10 @@ class Tailscale:
         out["ips"] = [ip for ip in (me.get("TailscaleIPs") or []) if isinstance(ip, str)]
         if me.get("HostName"):
             out["hostname"] = me["HostName"]
-        if not out["login"]["authUrl"] and data.get("AuthURL") and out["state"] != "running":
+        if out["state"] == "running":
+            # the last login's link is spent once the device is in
+            out["login"] = {**out["login"], "authUrl": "", "qr": "", "error": ""}
+        elif not out["login"]["authUrl"] and data.get("AuthURL"):
             out["login"]["authUrl"] = data["AuthURL"]
         if server_host and out["state"] == "running":
             path = peer_path(data, server_host)
