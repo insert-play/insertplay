@@ -22,6 +22,7 @@ import {
 } from "../flow";
 import { appName, currentSteamId, isSteamGame, mountedLibraries } from "../steam";
 import { SecretField, failed, gb, remoteDetail } from "./common";
+import { VpnSection } from "./vpn";
 
 function ago(at: number): string {
   const s = Math.max(0, Date.now() / 1000 - at);
@@ -261,8 +262,8 @@ export function RemotePage() {
         <>
           <PanelSectionRow>
             <div style={{ fontSize: "0.75em", opacity: 0.7 }}>
-              Instala jogos de um servidor na rede de casa. Informe o endereço (ex.: http://192.168.1.83:8080/) e o
-              token do servidor.
+              Instala jogos de um servidor na rede de casa. Informe o endereço (ex.: http://192.168.1.83:8080/, ou o
+              da VPN, http://100.x.y.z:8080/, para usar fora de casa) e o token do servidor.
             </div>
           </PanelSectionRow>
           <PanelSectionRow>
@@ -298,6 +299,7 @@ export function RemotePage() {
           <div style={{ fontSize: "0.75em", opacity: 0.7, wordBreak: "break-all" }}>{config?.url}</div>
         </PanelSectionRow>
       )}
+      {!editing && <VpnSection serverUrl={config?.url ?? null} />}
       {configured && (
         <>
           <PanelSectionRow>

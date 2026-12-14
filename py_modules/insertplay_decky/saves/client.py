@@ -3,11 +3,17 @@
 One request per call over `http.client`: never follows redirects, only talks to the base
 URL's host, and never logs the token. `Offline` covers everything that means "try later":
 no route, timeout, refused connection, `5xx` (Caddy answers 502 with the save server down).
+
+A server on the VPN (100.64.0.0/10, issue #111) is reached through the local HTTP proxy of the
+plugin's userspace Tailscale (`set_tunnel`): in userspace mode the 100.x addresses are not
+routable by the system. With the proxy down the request fails like any network error: Offline.
 """
 import http.client
+import ipaddress
 import json
 import os
 import socket
+import ssl
 import urllib.parse
 
 CHUNK = 1024 * 1024
@@ -15,8 +21,55 @@ META_TIMEOUT = 10
 TRANSFER_TIMEOUT = 30
 
 
+# Tailscale's CGNAT range: the only addresses sent through the proxy (#111)
+VPN_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+
+
 class Offline(Exception):
     pass
+
+
+def parse_proxy(value):
+    """`"127.0.0.1:41080"` -> ("127.0.0.1", 41080). Only a loopback proxy: the token goes
+    through it (inside the tunnel, but it still sees the server's address)."""
+    if not isinstance(value, str) or ":" not in value:
+        return None
+    host, _, port = value.rpartition(":")
+    host = host.strip("[]")
+    try:
+        if not ipaddress.ip_address(host).is_loopback:
+            return None
+        port = int(port)
+    except ValueError:
+        return None
+    return (host, port) if 0 < port < 65536 else None
+
+
+def tunnel_via(host, proxy):
+    """The proxy (host, port) to reach `host` through, or None to connect directly: only an
+    IPv4 literal in the VPN range, and only with a valid proxy set."""
+    target = parse_proxy(proxy)
+    if target is None or not host:
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    return target if ip.version == 4 and ip in VPN_NETWORK else None
+
+
+def connection(scheme: str, host: str, port, timeout: float, proxy=None, context=None):
+    """`http.client` connection to (host, port), through the VPN proxy when `tunnel_via` says
+    so. The server's host stays the one of the request (CONNECT target, TLS name)."""
+    https = scheme == "https"
+    via = tunnel_via(host, proxy)
+    cls = http.client.HTTPSConnection if https else http.client.HTTPConnection
+    kw = {"context": context or ssl.create_default_context()} if https else {}
+    if via is None:
+        return cls(host, port, timeout=timeout, **kw)
+    conn = cls(via[0], via[1], timeout=timeout, **kw)
+    conn.set_tunnel(host, port or (443 if https else 80))
+    return conn
 
 
 class ServerError(Exception):
@@ -34,7 +87,7 @@ class Conflict(Exception):
 
 
 class Client:
-    def __init__(self, base: str, token: str, device: str, timeout: float = META_TIMEOUT):
+    def __init__(self, base: str, token: str, device: str, timeout: float = META_TIMEOUT, proxy=None):
         parts = urllib.parse.urlsplit(base)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise ServerError(0, "bad server URL")
@@ -45,10 +98,10 @@ class Client:
         self.token = token
         self.device = device
         self.timeout = timeout
+        self.proxy = proxy
 
     def _conn(self, timeout: float):
-        cls = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
-        return cls(self.host, self.port, timeout=timeout)
+        return connection(self.scheme, self.host, self.port, timeout, self.proxy)
 
     def _path(self, key: str, rest: str) -> str:
         return f"{self.prefix}saves/{key}/{rest}"

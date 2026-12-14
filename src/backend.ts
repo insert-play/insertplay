@@ -319,3 +319,32 @@ export const steamSaveSet = callable<
   [steamid: string, appid: number, enabled: boolean],
   { selected: number[]; enabled: boolean; key: string; migration: SaveRecord | null } | null
 >("steam_save_set");
+
+/** The plugin's userspace Tailscale (#111). */
+export interface VpnStatus {
+  installed: boolean;
+  version: string;
+  adminUrl: string;
+  hostname: string;
+  active: boolean;
+  state: "not_installed" | "stopped" | "starting" | "needs_login" | "needs_auth" | "running";
+  ips: string[];
+  login: { running: boolean; authUrl: string; qr: string; error: string };
+  /** Path to the server, when its configured URL is a VPN address and Tailscale is running. */
+  server: {
+    host: string;
+    name: string;
+    state: "direct" | "relay" | "idle" | "offline" | "missing";
+    relay: string;
+    addr: string;
+    ms: number | null;
+  } | null;
+}
+
+export type VpnResult = { ok: true; status: VpnStatus } | { ok: false; message: string };
+
+export const vpnStatus = callable<[probe: boolean], VpnStatus | null>("vpn_status");
+export const vpnInstall = callable<[], VpnResult | null>("vpn_install");
+export const vpnStart = callable<[], VpnResult | null>("vpn_start");
+export const vpnLogin = callable<[], VpnResult | null>("vpn_login");
+export const vpnRemove = callable<[], { ok: boolean; left: string[] } | null>("vpn_remove");

@@ -14,6 +14,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "py_modules"))
 from insertplay_decky import cards, icons, plugin_package, prefixes  # noqa: E402
 from insertplay_decky import retroachievements as ra  # noqa: E402
 from insertplay_decky import remote_library  # noqa: E402
+from insertplay_decky import vpn  # noqa: E402
 from insertplay_decky.saves import client as saves_http  # noqa: E402
 from insertplay_decky.saves import install as saves_install  # noqa: E402
 from insertplay_decky.saves import launch as saves_launch  # noqa: E402
@@ -135,6 +136,8 @@ class Plugin:
             on_forget=lambda gid: saves_sync.forget_state(self.saves_paths, gid),
         )
         self.saves_paths = saves_sync.Paths(os.path.join(_home(), ".local", "share", "insertplay"))
+        self.tailscale = vpn.Tailscale(_home())
+        self.remote.proxy = self.tailscale.proxy()
         self.saves_wrapper = None
         self.remote.wrap_launch = self._wrap_launch
 
@@ -179,6 +182,7 @@ class Plugin:
                 settings["savesBackup"],
                 steam_root=_steam_root(),
                 steam_keys=[f"steam-{appid}" for appid in self.steam_saves.selected()],
+                proxy=self.tailscale.proxy(),
             )
         except Exception:
             decky.logger.exception("InsertPlay: save sync config not written")
@@ -639,6 +643,57 @@ class Plugin:
         # another server: its index (and its saves blocks) replace the old one's
         await asyncio.to_thread(self._saves_hints)
         return result
+
+    # Access from outside home (#111): the plugin's userspace Tailscale. None = "don't know".
+
+    def _vpn_changed(self) -> None:
+        """Installed or removed: the HTTP clients use the proxy only while it exists."""
+        self.remote.proxy = self.tailscale.proxy()
+        self._saves_config()
+
+    def _vpn_status(self, probe: bool = False) -> dict:
+        host = vpn.vpn_host(self.remote.config.load()["url"])
+        return self.tailscale.status(host, bool(probe))
+
+    @guarded(lambda: None)
+    async def vpn_status(self, probe: bool = False) -> dict:
+        return await asyncio.to_thread(self._vpn_status, probe)
+
+    @guarded(lambda: None)
+    async def vpn_install(self) -> dict:
+        try:
+            await asyncio.to_thread(self.tailscale.install)
+        except Exception as exc:  # download, sha256, tar or systemctl: the panel shows why
+            self.log.add("vpn", f"install failed: {exc}")
+            return {"ok": False, "message": str(exc)}
+        finally:
+            await asyncio.to_thread(self._vpn_changed)
+        self.log.add("vpn", f"Tailscale {vpn.VERSION} installed")
+        return {"ok": True, "status": await asyncio.to_thread(self._vpn_status)}
+
+    @guarded(lambda: None)
+    async def vpn_start(self) -> dict:
+        try:
+            await asyncio.to_thread(self.tailscale.start)
+        except vpn.VpnError as exc:
+            return {"ok": False, "message": str(exc)}
+        return {"ok": True, "status": await asyncio.to_thread(self._vpn_status)}
+
+    @guarded(lambda: None)
+    async def vpn_login(self) -> dict:
+        try:
+            await asyncio.to_thread(self.tailscale.login)
+        except vpn.VpnError as exc:
+            self.log.add("vpn", f"login failed: {exc}")
+            return {"ok": False, "message": str(exc)}
+        return {"ok": True, "status": await asyncio.to_thread(self._vpn_status)}
+
+    @guarded(lambda: None)
+    async def vpn_remove(self) -> dict:
+        left = await asyncio.to_thread(self.tailscale.remove)
+        await asyncio.to_thread(self._vpn_changed)
+        self.log.add("vpn", "Tailscale removed" + (f"; left: {', '.join(left)}" if left else ""))
+        return {"ok": not left, "left": left}
 
     @guarded(lambda: None)
     async def remote_refresh(self) -> dict:
