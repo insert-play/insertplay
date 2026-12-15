@@ -4,6 +4,8 @@ import { VpnResult, VpnStatus, vpnInstall, vpnLogin, vpnRemove, vpnStart, vpnSta
 import { failed } from "./common";
 
 const small = { fontSize: "0.8em", opacity: 0.7 } as const;
+/** Outside the component: the panel may remount while a removal runs. */
+let removing = false;
 const RELAYS: Record<string, string> = { sao: "São Paulo", mia: "Miami", nyc: "Nova York", dfw: "Dallas" };
 
 function serverLine(status: VpnStatus): string | null {
@@ -29,7 +31,7 @@ function serverLine(status: VpnStatus): string | null {
 export function VpnSection({ serverUrl }: { serverUrl: string | null }) {
   const [status, setStatus] = useState<VpnStatus | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
   const read = (probe = false) =>
     vpnStatus(probe)
@@ -52,7 +54,7 @@ export function VpnSection({ serverUrl }: { serverUrl: string | null }) {
     try {
       const result = await call();
       if (!result) throw new Error("veja o log de eventos");
-      if (!result.ok) setMessage(result.message);
+      if (!result.ok) setMessage({ text: result.message, error: true });
       else setStatus(result.status);
     } catch (err) {
       failed("Tailscale", err);
@@ -68,14 +70,25 @@ export function VpnSection({ serverUrl }: { serverUrl: string | null }) {
         strOKButtonText="Remover"
         strCancelButtonText="Voltar"
         onOK={async () => {
+          // the modal closes at once and removing takes a few seconds (logout): one run only,
+          // and the section says it is removing (a second press used to run it again)
+          if (removing) return;
+          removing = true;
+          const name = status?.hostname ?? "";
           setBusy("remove");
+          setMessage(null);
           try {
             const result = await vpnRemove();
             if (!result) throw new Error("veja o log de eventos");
-            setMessage(result.ok ? null : `Ficou para trás: ${result.left.join(", ")}`);
+            setMessage(
+              result.ok
+                ? { text: `Tailscale removido. Apague a máquina "${name}" no painel do Tailscale.`, error: false }
+                : { text: `Ficou para trás: ${result.left.join(", ")}`, error: true },
+            );
           } catch (err) {
             failed("Tailscale", err);
           } finally {
+            removing = false;
             setBusy(null);
             void read();
           }
@@ -131,9 +144,18 @@ export function VpnSection({ serverUrl }: { serverUrl: string | null }) {
           )}
         </PanelSectionRow>
       )}
+      {busy && busy !== "probe" && (
+        <PanelSectionRow>
+          <div style={small}>
+            {{ install: "Baixando e instalando o Tailscale…", start: "Iniciando o Tailscale…", login: "Gerando o link de login…", remove: "Removendo o Tailscale…" }[busy] ?? "Aguarde…"}
+          </div>
+        </PanelSectionRow>
+      )}
       {message && (
         <PanelSectionRow>
-          <div style={{ fontSize: "0.8em", color: "#e57373" }}>{message}</div>
+          <div style={{ fontSize: "0.8em", color: message.error ? "#e57373" : undefined, opacity: message.error ? 1 : 0.7 }}>
+            {message.text}
+          </div>
         </PanelSectionRow>
       )}
       {s === "not_installed" && (
@@ -146,7 +168,7 @@ export function VpnSection({ serverUrl }: { serverUrl: string | null }) {
       {s === "stopped" && (
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={busy !== null} onClick={() => void act("start", vpnStart)}>
-            Iniciar Tailscale
+            {busy === "start" ? "Iniciando…" : "Iniciar Tailscale"}
           </ButtonItem>
         </PanelSectionRow>
       )}
@@ -174,7 +196,7 @@ export function VpnSection({ serverUrl }: { serverUrl: string | null }) {
       {s !== "not_installed" && (
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={busy !== null} onClick={remove}>
-            Remover Tailscale
+            {busy === "remove" ? "Removendo…" : "Remover Tailscale"}
           </ButtonItem>
         </PanelSectionRow>
       )}

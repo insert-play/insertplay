@@ -19,6 +19,7 @@ import shutil
 import socket
 import subprocess
 import tarfile
+import threading
 import ssl
 import urllib.parse
 import urllib.request
@@ -157,6 +158,9 @@ class Tailscale:
         self.socket = os.path.join(self.runtime, SOCKET_NAME)
         self._run = run or self._subprocess
         self._fetch = fetch or _fetch
+        # install, start, login and remove one at a time: a second press while one runs
+        # waits for it and then finds the result (remove twice = the second has nothing to do)
+        self._busy = threading.Lock()
 
     # ---- helpers
 
@@ -207,6 +211,22 @@ class Tailscale:
     # ---- install / remove
 
     def install(self) -> None:
+        with self._busy:
+            self._install()
+
+    def start(self) -> None:
+        with self._busy:
+            self._start()
+
+    def remove(self) -> list:
+        with self._busy:
+            return self._remove()
+
+    def login(self) -> None:
+        with self._busy:
+            self._login()
+
+    def _install(self) -> None:
         """Download, check the sha256, unpack the two binaries, write and start the unit.
         A wrong sha256 installs nothing."""
         os.makedirs(self.dir, exist_ok=True)
@@ -247,12 +267,12 @@ class Tailscale:
             if code != 0:
                 raise VpnError(f"systemctl --user {' '.join(args)}: {err.strip() or code}")
 
-    def start(self) -> None:
+    def _start(self) -> None:
         code, _, err = self._systemctl("restart", UNIT, timeout=30)
         if code != 0:
             raise VpnError(f"systemctl --user restart: {err.strip() or code}")
 
-    def remove(self) -> list:
+    def _remove(self) -> list:
         """Logout, stop and delete the unit, delete the folders. Returns what is left."""
         if self.installed() and self.active():
             self._cli("logout", timeout=15)
@@ -272,12 +292,12 @@ class Tailscale:
 
     # ---- login
 
-    def login(self) -> None:
+    def _login(self) -> None:
         """`tailscale up` in a unit of its own: it has to stay alive until the user authorizes
         the device (#110: with the CLI gone, the first login was lost). Its JSON goes to
         `login.json`; a retry stops the previous one first."""
         if not self.active():
-            self.start()
+            self._start()
         self._systemctl("stop", f"{LOGIN_UNIT}.service")
         self._systemctl("reset-failed", f"{LOGIN_UNIT}.service")
         for path in (self.login_out, self.login_err):

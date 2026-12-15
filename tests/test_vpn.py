@@ -471,3 +471,30 @@ def test_clean_env_drops_decky_bundle_paths(monkeypatch):
     assert "LD_LIBRARY_PATH" not in env
     assert env["XDG_RUNTIME_DIR"] == "/run/user/1000"
     assert env["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/user/1000/bus"
+
+
+def test_remove_pressed_twice_runs_once(ts):
+    """The panel's second press while the first removal runs (measured on the Deck: the
+    first gave no feedback) waits for it and finds nothing left to do."""
+    ts.install()
+    started, release = threading.Event(), threading.Event()
+    run = ts.system.run
+
+    def slow(argv, timeout=None):
+        if "logout" in argv:
+            started.set()
+            release.wait(5)
+        return run(argv, timeout)
+
+    ts._run = slow
+    results = []
+    first = threading.Thread(target=lambda: results.append(ts.remove()))
+    first.start()
+    assert started.wait(5)
+    second = threading.Thread(target=lambda: results.append(ts.remove()))
+    second.start()
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert results == [[], []]
+    assert sum(1 for c in ts.system.calls if "logout" in c) == 1
