@@ -44,13 +44,17 @@ if [[ $? -eq 3 ]]; then
 fi
 
 # "Sair do jogo" kills the whole game ~1.7 s after SIGTERM (docs/steam-api-notes.md): the
-# upload then runs in a unit outside the game's scope, once the lock is free
+# upload then runs in a unit outside the game's scope, once the lock is free. Only that one:
+# a push inside the scope dies with it when the network is slow, after the server stored the
+# save, and the detached push then sends it again and logs "unchanged" (#113)
+fired=0
 detached=0
 after_kill() {
-	[[ $detached -eq 1 ]] && return
-	detached=1
+	[[ $fired -eq 1 ]] && return
+	fired=1
 	systemd-run --user --collect --quiet --unit="insertplay-saves-$key-$$" --setenv=INSERTPLAY_HOME="$D" \
-		env -u LD_PRELOAD -u LD_LIBRARY_PATH "$PY" -I "$ENTRY" push "$key" "$root" --wait 300 >/dev/null 2>&1
+		env -u LD_PRELOAD -u LD_LIBRARY_PATH "$PY" -I "$ENTRY" push "$key" "$root" --wait 300 >/dev/null 2>&1 \
+		&& detached=1
 }
 trap after_kill INT TERM HUP
 
@@ -70,7 +74,11 @@ while kill -0 "$child" 2>/dev/null; do
 	wait "$child"
 	status=$?
 done
-py push "$key" "$root" --locked
+# without Steam's signal (the game quit by itself), if the detached unit did not start, or if
+# it already gave up waiting for the lock (a game that outlived the signal by its --wait)
+if [[ $detached -eq 0 ]] || ! systemctl --user --quiet is-active "insertplay-saves-$key-$$" 2>/dev/null; then
+	py push "$key" "$root" --locked
+fi
 exit "$status"
 """
 

@@ -20,7 +20,6 @@ import posixpath
 import re
 import shutil
 import socket
-import ssl
 import stat
 import tarfile
 import tempfile
@@ -28,6 +27,7 @@ import threading
 import time
 import urllib.parse
 
+from .saves.client import connection as _connection
 from .manifest import ARTWORK_KINDS, _get, read_game, resolve_placeholder
 
 try:  # Python 3.14+ (Decky's bundled interpreter has it)
@@ -608,23 +608,22 @@ class Config:
 class _Http:
     """One persistent connection (keep-alive) to the server: a game with ~30 000 files
     makes one request per file. Never follows redirects; only talks to the base URL's
-    scheme, host and port. Not thread-safe: one per thread."""
+    scheme, host and port. Not thread-safe: one per thread.
 
-    def __init__(self, base: str, token: str, timeout: float = TIMEOUT_SECONDS):
+    A server on the VPN (100.64.0.0/10) goes through `proxy`, the plugin's Tailscale HTTP
+    proxy, with `set_tunnel` (#111); the host checks stay on the server's URL."""
+
+    def __init__(self, base: str, token: str, timeout: float = TIMEOUT_SECONDS, proxy=None):
         parts = urllib.parse.urlsplit(base)
         self.scheme, self.netloc = parts.scheme, parts.netloc
         self.host, self.port = parts.hostname, parts.port
         self.token, self.timeout = token, timeout
+        self.proxy = proxy
         self.conn = None
 
     def _connection(self):
         if self.conn is None:
-            if self.scheme == "https":
-                self.conn = http.client.HTTPSConnection(
-                    self.host, self.port, timeout=self.timeout, context=ssl.create_default_context()
-                )
-            else:
-                self.conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+            self.conn = _connection(self.scheme, self.host, self.port, self.timeout, self.proxy)
         return self.conn
 
     def abort(self) -> None:
@@ -740,6 +739,7 @@ class RemoteLibrary:
         self.on_forget = on_forget or (lambda gid: None)  # drops the game's save sync history (#88)
         self.backoff = BACKOFF_SECONDS
         self.timeout = TIMEOUT_SECONDS
+        self.proxy = None  # "127.0.0.1:<port>" of the plugin's Tailscale (#111), set by main.py
         self._lock = threading.RLock()
         self._cv = threading.Condition(self._lock)
         self._stop = threading.Event()
@@ -994,7 +994,7 @@ class RemoteLibrary:
         cfg = self.config.load()
         if not cfg["url"] or not cfg["token"]:
             return RemoteError("not_configured").result()
-        client = _Http(cfg["url"], cfg["token"], self.timeout)
+        client = _Http(cfg["url"], cfg["token"], self.timeout, self.proxy)
         try:
             try:
                 raw = client.get_bytes(urllib.parse.urljoin(cfg["url"], "index.json"), INDEX_LIMIT, "bad_index")
@@ -1379,7 +1379,7 @@ class RemoteLibrary:
         if not cfg["url"] or not cfg["token"]:
             raise RemoteError("not_configured")
         started = time.monotonic()
-        client = _Http(cfg["url"], cfg["token"], self.timeout)
+        client = _Http(cfg["url"], cfg["token"], self.timeout, self.proxy)
         self._client = client
         try:
             if entry.get("pack"):

@@ -593,7 +593,7 @@ def test_native_steam_save_selection_and_migration_are_account_scoped(main, monk
     remote_selection = {}
 
     class SelectionClient:
-        def __init__(self, *args):
+        def __init__(self, *args, proxy=None):
             pass
 
         def put_steam_selection(self, appid, enabled):
@@ -626,15 +626,19 @@ def test_native_steam_save_selection_and_migration_are_account_scoped(main, monk
 
 
 def test_native_steam_shared_selection_reconciles_wrapper_config(main, monkeypatch):
+    proxies = []
+
     class SelectionClient:
-        def __init__(self, *args):
-            pass
+        def __init__(self, *args, proxy=None):
+            proxies.append(proxy)
 
         def steam_selection(self, appid):
             return appid == 12200
 
     monkeypatch.setattr(main.saves_http, "Client", SelectionClient)
     monkeypatch.setattr(main.remote_library.Config, "load", lambda self: {"url": "http://server/", "token": "s" * 40})
+    # with the plugin's Tailscale installed the selection goes through its proxy (#114 review)
+    monkeypatch.setattr(main.vpn.Tailscale, "proxy", lambda self: "127.0.0.1:41080")
 
     async def scenario():
         plugin = main.Plugin()
@@ -649,6 +653,7 @@ def test_native_steam_shared_selection_reconciles_wrapper_config(main, monkeypat
     result, config = asyncio.run(scenario())
     assert result["selected"] == [12200]
     assert config["steamKeys"] == ["steam-12200"]
+    assert proxies and set(proxies) == {"127.0.0.1:41080"}
 
 
 def test_native_steam_save_set_rejects_invalid_appids(main):

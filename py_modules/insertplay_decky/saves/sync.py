@@ -26,6 +26,9 @@ KEY_RE = re.compile(r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 DEVICE_RE = re.compile(r"[^A-Za-z0-9._-]")
 IDENTITY = "shortcut-identity.json"
+# results that leave the game without sync this time (the wrapper runs the game directly);
+# cli.py exits 3 on them. Lost in d22b017: every CLI run then ended in an AttributeError
+SKIP = ("disabled", "wrong_card", "no_strategy", "busy")
 STEAM_KEY_RE = re.compile(r"^steam-([0-9]{1,10})$")
 
 
@@ -93,11 +96,13 @@ def load_config(paths: Paths) -> dict:
         "device": data.get("device") if isinstance(data.get("device"), str) and data.get("device") else device_name(),
         "steamRoot": data.get("steamRoot") if isinstance(data.get("steamRoot"), str) else os.path.join(os.path.expanduser("~"), ".local", "share", "Steam"),
         "steamKeys": sorted({k for k in (data.get("steamKeys") or []) if isinstance(k, str) and steam_appid(k) is not None}),
+        # the plugin's Tailscale HTTP proxy (#111); None without it
+        "proxy": data.get("proxy") if http.parse_proxy(data.get("proxy")) else None,
     }
 
 
 def write_config(paths: Paths, url, token, sync: bool, backup: bool, device: str = None,
-                 steam_root: str = None, steam_keys=None) -> None:
+                 steam_root: str = None, steam_keys=None, proxy: str = None) -> None:
     _write_json(
         paths.config,
         {
@@ -108,6 +113,7 @@ def write_config(paths: Paths, url, token, sync: bool, backup: bool, device: str
             "device": device or device_name(),
             "steamRoot": steam_root or os.path.join(os.path.expanduser("~"), ".local", "share", "Steam"),
             "steamKeys": sorted({k for k in (steam_keys or []) if isinstance(k, str) and steam_appid(k) is not None}),
+            "proxy": proxy if http.parse_proxy(proxy) else None,
         },
         private=True,
     )
@@ -294,7 +300,7 @@ class Sync:
         elif identity_guid(self.root) != self.key:
             return self._record(op, "wrong_card", f"{self.root} is not the game {self.key}")
         try:
-            self.client = http.Client(cfg["url"], cfg["token"], cfg["device"])
+            self.client = http.Client(cfg["url"], cfg["token"], cfg["device"], proxy=cfg.get("proxy"))
         except http.ServerError as exc:
             return self._record(op, "error", str(exc))
         return None

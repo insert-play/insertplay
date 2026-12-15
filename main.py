@@ -14,6 +14,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "py_modules"))
 from insertplay_decky import cards, icons, plugin_package, prefixes  # noqa: E402
 from insertplay_decky import retroachievements as ra  # noqa: E402
 from insertplay_decky import remote_library  # noqa: E402
+from insertplay_decky import vpn  # noqa: E402
 from insertplay_decky.saves import client as saves_http  # noqa: E402
 from insertplay_decky.saves import install as saves_install  # noqa: E402
 from insertplay_decky.saves import launch as saves_launch  # noqa: E402
@@ -135,6 +136,8 @@ class Plugin:
             on_forget=lambda gid: saves_sync.forget_state(self.saves_paths, gid),
         )
         self.saves_paths = saves_sync.Paths(os.path.join(_home(), ".local", "share", "insertplay"))
+        self.tailscale = vpn.Tailscale(_home())
+        self.remote.proxy = self.tailscale.proxy()
         self.saves_wrapper = None
         self.remote.wrap_launch = self._wrap_launch
 
@@ -179,6 +182,7 @@ class Plugin:
                 settings["savesBackup"],
                 steam_root=_steam_root(),
                 steam_keys=[f"steam-{appid}" for appid in self.steam_saves.selected()],
+                proxy=self.tailscale.proxy(),
             )
         except Exception:
             decky.logger.exception("InsertPlay: save sync config not written")
@@ -244,6 +248,12 @@ class Plugin:
         except Exception:
             decky.logger.exception("InsertPlay: remote library did not start")
         await asyncio.to_thread(self._saves_setup)
+        # a Tailscale installed by an older version gets this version's unit (#111)
+        try:
+            if await asyncio.to_thread(self.tailscale.refresh_unit):
+                decky.logger.info("InsertPlay: Tailscale unit updated")
+        except Exception:
+            decky.logger.exception("InsertPlay: Tailscale unit not updated")
         self.ready = True
         self.watcher = asyncio.get_event_loop().create_task(self._watch())
         self.saves_retrier = asyncio.get_event_loop().create_task(self._saves_retry_loop())
@@ -640,6 +650,58 @@ class Plugin:
         await asyncio.to_thread(self._saves_hints)
         return result
 
+    # Access from outside home (#111): the plugin's userspace Tailscale. None = "don't know".
+
+    def _vpn_changed(self) -> None:
+        """Installed or removed: the HTTP clients use the proxy only while it exists."""
+        self.remote.proxy = self.tailscale.proxy()
+        self._saves_config()
+
+    def _vpn_status(self, probe: bool = False) -> dict:
+        host = vpn.vpn_host(self.remote.config.load()["url"])
+        return self.tailscale.status(host, bool(probe))
+
+    @guarded(lambda: None)
+    async def vpn_status(self, probe: bool = False) -> dict:
+        return await asyncio.to_thread(self._vpn_status, probe)
+
+    @guarded(lambda: None)
+    async def vpn_install(self) -> dict:
+        try:
+            await asyncio.to_thread(self.tailscale.install)
+        except Exception as exc:  # download, sha256, tar or systemctl: the panel shows why
+            self.log.add("vpn", f"install failed: {exc}")
+            detail = str(exc) if isinstance(exc, vpn.VpnError) else f"{type(exc).__name__}: {exc}"
+            return {"ok": False, "message": f"Não foi possível instalar o Tailscale: {detail}"}
+        finally:
+            await asyncio.to_thread(self._vpn_changed)
+        self.log.add("vpn", f"Tailscale {vpn.VERSION} installed")
+        return {"ok": True, "status": await asyncio.to_thread(self._vpn_status)}
+
+    @guarded(lambda: None)
+    async def vpn_start(self) -> dict:
+        try:
+            await asyncio.to_thread(self.tailscale.start)
+        except vpn.VpnError as exc:
+            return {"ok": False, "message": f"Não foi possível iniciar o Tailscale: {exc}"}
+        return {"ok": True, "status": await asyncio.to_thread(self._vpn_status)}
+
+    @guarded(lambda: None)
+    async def vpn_login(self) -> dict:
+        try:
+            await asyncio.to_thread(self.tailscale.login)
+        except vpn.VpnError as exc:
+            self.log.add("vpn", f"login failed: {exc}")
+            return {"ok": False, "message": f"Não foi possível entrar no Tailscale: {exc}"}
+        return {"ok": True, "status": await asyncio.to_thread(self._vpn_status)}
+
+    @guarded(lambda: None)
+    async def vpn_remove(self) -> dict:
+        left = await asyncio.to_thread(self.tailscale.remove)
+        await asyncio.to_thread(self._vpn_changed)
+        self.log.add("vpn", "Tailscale removed" + (f"; left: {', '.join(left)}" if left else ""))
+        return {"ok": not left, "left": left}
+
     @guarded(lambda: None)
     async def remote_refresh(self) -> dict:
         result = await asyncio.to_thread(self.remote.refresh)
@@ -740,7 +802,7 @@ class Plugin:
         if installed:
             cfg = self.remote.config.load()
             if cfg["url"] and cfg["token"]:
-                client = saves_http.Client(cfg["url"], cfg["token"], saves_sync.device_name())
+                client = saves_http.Client(cfg["url"], cfg["token"], saves_sync.device_name(), proxy=self.tailscale.proxy())
                 enabled = []
                 for appid in installed:
                     try:
@@ -778,7 +840,7 @@ class Plugin:
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be boolean")
         cfg = self.remote.config.load()
-        client = saves_http.Client(cfg["url"], cfg["token"], saves_sync.device_name())
+        client = saves_http.Client(cfg["url"], cfg["token"], saves_sync.device_name(), proxy=self.tailscale.proxy())
         await asyncio.to_thread(client.put_steam_selection, appid, enabled)
         selected = await asyncio.to_thread(self.steam_saves.set, steamid, appid, enabled)
         await asyncio.to_thread(self._saves_config)

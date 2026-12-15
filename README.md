@@ -59,6 +59,7 @@ Category **Biblioteca Remota**:
 
 - **Sincronizar saves** (sync saves, off by default): keeps the latest save of each remote library game on the server, so the same game continues on another device. Also for a card with the same game (same guid). See [Save sync](#save-sync-remote-library).
 - **Guardar backup dos saves** (keep save backups, on by default): the save replaced on the server is kept as a backup, up to 50 MB per game.
+- **Acesso de fora de casa** (access from outside home): installs the plugin's own Tailscale (userspace, no root), logs in with a link or QR code, shows whether the server is reached directly or through a relay, and removes it. With the server address set to its VPN one (`http://100.x.y.z:8080/`), saves and library downloads work from anywhere. See [docs/remote-library.md](docs/remote-library.md#access-from-outside-home).
 
 Category **Geral**:
 
