@@ -372,14 +372,19 @@ def test_package_without_the_daemon_installs_nothing(tmp_path, monkeypatch):
 
 def test_remove_leaves_nothing_behind(ts):
     ts.install()
-    os.makedirs(ts.log_dir)  # what tailscaled creates by itself
+    assert ts.log_dir.startswith(ts.dir) and os.path.isdir(ts.log_dir)  # TS_LOGS_DIR must exist
+    assert f'Environment="TS_LOGS_DIR={ts.log_dir}"' in open(ts.unit_path).read()
     with open(os.path.join(ts.log_dir, "tailscaled.log.conf"), "w") as f:
         f.write("{}")
     other = os.path.join(ts.home, ".local", "share", "insertplay", "saves")
     os.makedirs(other)
+    # another Tailscale of the user (#114 review): never the plugin's to delete
+    foreign = os.path.join(ts.home, ".local", "share", "tailscale")
+    os.makedirs(foreign)
     assert ts.remove() == []
-    assert not os.path.exists(ts.dir) and not os.path.exists(ts.log_dir) and not os.path.exists(ts.unit_path)
+    assert not os.path.exists(ts.dir) and not os.path.exists(ts.unit_path)
     assert os.path.isdir(other)  # the save sync folder next to it stays
+    assert os.path.isdir(foreign)
     calls = ts.system.calls
     assert any(c[0].endswith("tailscale") and "logout" in c for c in calls)
     assert ["systemctl", "--user", "disable", "--now", vpn.UNIT] in calls
@@ -498,3 +503,45 @@ def test_remove_pressed_twice_runs_once(ts):
     second.join(5)
     assert results == [[], []]
     assert sum(1 for c in ts.system.calls if "logout" in c) == 1
+
+
+
+def test_old_unit_is_rewritten_once_at_load(ts):
+    ts.install()
+    with open(ts.unit_path, "w") as f:
+        f.write("[Service]\nExecStart=old\n")
+    ts.system.calls.clear()
+    assert ts.refresh_unit() is True
+    assert open(ts.unit_path).read() == ts.unit_text()
+    assert ["systemctl", "--user", "restart", vpn.UNIT] in ts.system.calls
+    assert ts.refresh_unit() is False
+
+
+def test_link_member_does_not_pass_for_the_binary(tmp_path, monkeypatch):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        data = b"x"
+        info = tarfile.TarInfo(f"tailscale_{vpn.VERSION}_amd64/tailscale")
+        info.size = 1
+        tar.addfile(info, io.BytesIO(data))
+        link = tarfile.TarInfo(f"tailscale_{vpn.VERSION}_amd64/tailscaled")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/bin/sh"
+        tar.addfile(link)
+    raw = buf.getvalue()
+    monkeypatch.setattr(vpn, "SHA256", hashlib.sha256(raw).hexdigest())
+    t = vpn.Tailscale(str(tmp_path / "home"), uid=1000, run=FakeSystem().run, fetch=_fetcher(raw))
+    with pytest.raises(vpn.VpnError, match="tailscaled"):
+        t.install()
+    assert not t.installed()
+
+
+def test_spent_login_link_is_dropped_once_running(ts):
+    ts.install()
+    with open(ts.login_out, "w") as f:
+        f.write('{"AuthURL": "https://login.tailscale.com/a/old", "QR": "data:x"}')
+    ts.system.status = {"BackendState": "Running", "Self": {}, "Peer": {}}
+    ts.status()
+    assert not os.path.exists(ts.login_out)
+    ts.system.status = {"BackendState": "NeedsLogin", "Self": {}, "Peer": {}}
+    assert ts.status()["login"]["authUrl"] == ""  # no old link the day it needs a login again

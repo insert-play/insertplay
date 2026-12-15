@@ -69,7 +69,7 @@ def _fetch(url: str, dest: str) -> str:
         for chunk in iter(lambda: resp.read(1024 * 1024), b""):
             got += len(chunk)
             if got > DOWNLOAD_LIMIT:
-                raise VpnError("download too big")
+                raise VpnError("download maior que o esperado")
             h.update(chunk)
             f.write(chunk)
     return h.hexdigest()
@@ -152,8 +152,9 @@ class Tailscale:
         self.login_err = os.path.join(self.dir, "login.err")
         self.unit_dir = os.path.join(home, ".config", "systemd", "user")
         self.unit_path = os.path.join(self.unit_dir, UNIT)
-        # tailscaled creates it by itself for its logs (measured in #110)
-        self.log_dir = os.path.join(home, ".local", "share", "tailscale")
+        # tailscaled's log config and buffers (TS_LOGS_DIR): without it they went to
+        # ~/.local/share/tailscale (measured in #110), which another Tailscale of the user may use
+        self.log_dir = os.path.join(self.dir, "logs")
         self.runtime = f"/run/user/{self.uid}"
         self.socket = os.path.join(self.runtime, SOCKET_NAME)
         self._run = run or self._subprocess
@@ -188,6 +189,7 @@ class Tailscale:
             "After=network-online.target\n"
             "\n"
             "[Service]\n"
+            f'Environment="TS_LOGS_DIR={self.log_dir}"\n'
             f'ExecStart="{daemon}" --tun=userspace-networking --statedir="{self.state_dir}" '
             f"--socket=%t/{SOCKET_NAME} --outbound-http-proxy-listen={PROXY}\n"
             "Restart=on-failure\n"
@@ -234,43 +236,66 @@ class Tailscale:
         try:
             digest = self._fetch(URL, tgz)
             if digest.lower() != SHA256:
-                raise VpnError(f"sha256 of the download does not match ({digest[:12]}…)")
+                raise VpnError(f"o pacote baixado não confere com o sha256 do plugin ({digest[:12]}…); nada foi instalado")
             staging = os.path.join(self.dir, ".bin.new")
             shutil.rmtree(staging, ignore_errors=True)
             os.makedirs(staging)
             wanted = {f"tailscale_{VERSION}_amd64/{name}": name for name in ("tailscale", "tailscaled")}
             with tarfile.open(tgz, "r:gz") as tar:
                 for member in tar.getmembers():
-                    name = wanted.pop(member.name, None)
-                    if name is None or not member.isfile():
+                    # only a regular file counts: a link of the same name leaves the binary missing
+                    if member.name not in wanted or not member.isfile():
                         continue
+                    name = wanted.pop(member.name)
                     src = tar.extractfile(member)
                     with open(os.path.join(staging, name), "wb") as f:
                         shutil.copyfileobj(src, f)
                     os.chmod(os.path.join(staging, name), 0o755)
             if wanted:
                 shutil.rmtree(staging, ignore_errors=True)
-                raise VpnError("package without " + ", ".join(sorted(wanted.values())))
+                raise VpnError("pacote sem " + ", ".join(sorted(wanted.values())))
             shutil.rmtree(self.bin, ignore_errors=True)
             os.replace(staging, self.bin)
         finally:
             if os.path.exists(tgz):
                 os.remove(tgz)
+        self._write_unit()
+        for args in (("daemon-reload",), ("enable", "--now", UNIT)):
+            code, _, err = self._systemctl(*args, timeout=30)
+            if code != 0:
+                raise VpnError(f"o serviço não iniciou (systemctl --user {' '.join(args)}: {err.strip() or code})")
+
+    def _write_unit(self) -> None:
         os.makedirs(self.state_dir, mode=0o700, exist_ok=True)
+        os.makedirs(self.log_dir, mode=0o700, exist_ok=True)  # TS_LOGS_DIR is used only if it exists
         os.makedirs(self.unit_dir, exist_ok=True)
         tmp = self.unit_path + ".tmp"
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             f.write(self.unit_text())
         os.replace(tmp, self.unit_path)
-        for args in (("daemon-reload",), ("enable", "--now", UNIT)):
-            code, _, err = self._systemctl(*args, timeout=30)
-            if code != 0:
-                raise VpnError(f"systemctl --user {' '.join(args)}: {err.strip() or code}")
+
+    def refresh_unit(self) -> bool:
+        """At plugin load: an install made by an older plugin gets this version's unit and the
+        daemon restarts once with it. True when it changed."""
+        with self._busy:
+            if not self.installed():
+                return False
+            try:
+                with open(self.unit_path, encoding="utf-8") as f:
+                    if f.read() == self.unit_text():
+                        return False
+            except OSError:
+                pass
+            self._write_unit()
+            self._systemctl("daemon-reload")
+            if self.active():
+                self._systemctl("restart", UNIT, timeout=30)
+            return True
 
     def _start(self) -> None:
         code, _, err = self._systemctl("restart", UNIT, timeout=30)
         if code != 0:
-            raise VpnError(f"systemctl --user restart: {err.strip() or code}")
+            raise VpnError(f"o serviço não iniciou (systemctl --user restart: {err.strip() or code})")
 
     def _remove(self) -> list:
         """Logout, stop and delete the unit, delete the folders. Returns what is left."""
@@ -283,12 +308,12 @@ class Tailscale:
                 os.remove(path)
         self._systemctl("daemon-reload")
         self._systemctl("reset-failed", UNIT)
-        for folder in (self.dir, self.log_dir):
-            shutil.rmtree(folder, ignore_errors=True)
+        # the logs live inside the folder (TS_LOGS_DIR); ~/.local/share/tailscale is never touched
+        shutil.rmtree(self.dir, ignore_errors=True)
         return self.leftovers()
 
     def leftovers(self) -> list:
-        return [p for p in (self.dir, self.log_dir, self.unit_path) if os.path.exists(p)]
+        return [p for p in (self.dir, self.unit_path) if os.path.exists(p)]
 
     # ---- login
 
@@ -312,7 +337,7 @@ class Tailscale:
         ]
         code, _, err = self._run(argv, timeout=15)
         if code != 0:
-            raise VpnError(f"systemd-run: {err.strip() or code}")
+            raise VpnError(f"o login não começou (systemd-run: {err.strip() or code})")
 
     def login_state(self) -> dict:
         """{running, authUrl, qr, error} of the last `tailscale up`."""
@@ -393,8 +418,15 @@ class Tailscale:
         if me.get("HostName"):
             out["hostname"] = me["HostName"]
         if out["state"] == "running":
-            # the last login's link is spent once the device is in
+            # the last login's link is spent once the device is in: dropped from disk too, or it
+            # would come back the day the device needs a login again (key expired, node deleted)
             out["login"] = {**out["login"], "authUrl": "", "qr": "", "error": ""}
+            if not out["login"]["running"]:
+                for path in (self.login_out, self.login_err):
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
         elif not out["login"]["authUrl"] and data.get("AuthURL"):
             out["login"]["authUrl"] = data["AuthURL"]
         if server_host and out["state"] == "running":

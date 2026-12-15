@@ -74,8 +74,11 @@ while kill -0 "$child" 2>/dev/null; do
 	wait "$child"
 	status=$?
 done
-# without Steam's signal (the game quit by itself), or if the detached unit did not start
-[[ $detached -eq 1 ]] || py push "$key" "$root" --locked
+# without Steam's signal (the game quit by itself), if the detached unit did not start, or if
+# it already gave up waiting for the lock (a game that outlived the signal by its --wait)
+if [[ $detached -eq 0 ]] || ! systemctl --user --quiet is-active "insertplay-saves-$key-$$" 2>/dev/null; then
+	py push "$key" "$root" --locked
+fi
 exit "$status"
 """
 

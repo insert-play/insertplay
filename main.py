@@ -248,6 +248,12 @@ class Plugin:
         except Exception:
             decky.logger.exception("InsertPlay: remote library did not start")
         await asyncio.to_thread(self._saves_setup)
+        # a Tailscale installed by an older version gets this version's unit (#111)
+        try:
+            if await asyncio.to_thread(self.tailscale.refresh_unit):
+                decky.logger.info("InsertPlay: Tailscale unit updated")
+        except Exception:
+            decky.logger.exception("InsertPlay: Tailscale unit not updated")
         self.ready = True
         self.watcher = asyncio.get_event_loop().create_task(self._watch())
         self.saves_retrier = asyncio.get_event_loop().create_task(self._saves_retry_loop())
@@ -665,7 +671,8 @@ class Plugin:
             await asyncio.to_thread(self.tailscale.install)
         except Exception as exc:  # download, sha256, tar or systemctl: the panel shows why
             self.log.add("vpn", f"install failed: {exc}")
-            return {"ok": False, "message": str(exc)}
+            detail = str(exc) if isinstance(exc, vpn.VpnError) else f"{type(exc).__name__}: {exc}"
+            return {"ok": False, "message": f"Não foi possível instalar o Tailscale: {detail}"}
         finally:
             await asyncio.to_thread(self._vpn_changed)
         self.log.add("vpn", f"Tailscale {vpn.VERSION} installed")
@@ -676,7 +683,7 @@ class Plugin:
         try:
             await asyncio.to_thread(self.tailscale.start)
         except vpn.VpnError as exc:
-            return {"ok": False, "message": str(exc)}
+            return {"ok": False, "message": f"Não foi possível iniciar o Tailscale: {exc}"}
         return {"ok": True, "status": await asyncio.to_thread(self._vpn_status)}
 
     @guarded(lambda: None)
@@ -685,7 +692,7 @@ class Plugin:
             await asyncio.to_thread(self.tailscale.login)
         except vpn.VpnError as exc:
             self.log.add("vpn", f"login failed: {exc}")
-            return {"ok": False, "message": str(exc)}
+            return {"ok": False, "message": f"Não foi possível entrar no Tailscale: {exc}"}
         return {"ok": True, "status": await asyncio.to_thread(self._vpn_status)}
 
     @guarded(lambda: None)
@@ -795,7 +802,7 @@ class Plugin:
         if installed:
             cfg = self.remote.config.load()
             if cfg["url"] and cfg["token"]:
-                client = saves_http.Client(cfg["url"], cfg["token"], saves_sync.device_name())
+                client = saves_http.Client(cfg["url"], cfg["token"], saves_sync.device_name(), proxy=self.tailscale.proxy())
                 enabled = []
                 for appid in installed:
                     try:
@@ -833,7 +840,7 @@ class Plugin:
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be boolean")
         cfg = self.remote.config.load()
-        client = saves_http.Client(cfg["url"], cfg["token"], saves_sync.device_name())
+        client = saves_http.Client(cfg["url"], cfg["token"], saves_sync.device_name(), proxy=self.tailscale.proxy())
         await asyncio.to_thread(client.put_steam_selection, appid, enabled)
         selected = await asyncio.to_thread(self.steam_saves.set, steamid, appid, enabled)
         await asyncio.to_thread(self._saves_config)

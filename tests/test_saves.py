@@ -607,14 +607,17 @@ def test_wrapper_with_sync_off_runs_the_game_directly(tmp_path):
     assert sync.last_result(sync.Paths(home), KEY)["result"] == "disabled"
 
 
-def _steam_quit(tmp_path, home, root, systemd_run_exit):
+def _steam_quit(tmp_path, home, root, systemd_run_exit, unit_active=True):
     """Runs the wrapper like Steam's "Sair do jogo": SIGTERM to the wrapper while the game runs.
-    A fake `systemd-run` records the detached push instead of starting it (#113)."""
+    A fake `systemd-run` records the detached push instead of starting it (#113); a fake
+    `systemctl` says whether that unit is still waiting for the lock."""
     fake = tmp_path / "fakebin"
     fake.mkdir()
     calls = tmp_path / "systemd-run.calls"
     (fake / "systemd-run").write_text(f'#!/bin/bash\necho "$@" >> "{calls}"\nexit {systemd_run_exit}\n')
     (fake / "systemd-run").chmod(0o755)
+    (fake / "systemctl").write_text(f"#!/bin/bash\nexit {0 if unit_active else 3}\n")
+    (fake / "systemctl").chmod(0o755)
     game_cmd = f'printf played > "{root}/duckstation/memcards/a.mcd"; kill -TERM $PPID; sleep 0.5'
     env = {**os.environ, "INSERTPLAY_HOME": home, "PATH": f"{fake}:{os.environ['PATH']}"}
     done = subprocess.run(
@@ -652,6 +655,23 @@ def test_steam_quit_without_systemd_run_still_uploads_in_the_scope(server, tmp_p
     write(root, "duckstation/memcards/a.mcd", "before")
     sync.write_config(paths, server.url, TOKEN, True, True, "deck")
     done, calls = _steam_quit(tmp_path, home, root, 1)
+    assert done.returncode == 0 and "--wait 300" in calls
+    last = sync.last_result(paths, KEY)
+    assert (last["op"], last["result"]) == ("push", "uploaded")
+
+
+@linux
+@pytest.mark.skipif(not _bash(), reason="needs bash, flock and /usr/bin/python3")
+def test_detached_push_that_gave_up_leaves_the_upload_to_the_wrapper(server, tmp_path):
+    """The detached unit waits --wait 300 s for the lock; a game that outlived the signal by more
+    than that made it give up (busy): then the wrapper's own push still uploads."""
+    home = str(tmp_path / "home")
+    install.install(home)
+    paths = sync.Paths(home)
+    root = game(tmp_path / "game", TD6)
+    write(root, "duckstation/memcards/a.mcd", "before")
+    sync.write_config(paths, server.url, TOKEN, True, True, "deck")
+    done, calls = _steam_quit(tmp_path, home, root, 0, unit_active=False)
     assert done.returncode == 0 and "--wait 300" in calls
     last = sync.last_result(paths, KEY)
     assert (last["op"], last["result"]) == ("push", "uploaded")

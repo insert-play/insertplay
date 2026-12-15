@@ -568,7 +568,7 @@ The plugin also uploads when Steam reports the game closed, as a safety net. The
 
 The plugin rewrites the wrapper and the module at load when their content changed.
 
-On Steam's "Sair do jogo" the wrapper uploads only from the detached `systemd-run` unit; the push inside the game's scope runs only when the game quit by itself (no signal) or when that unit could not start. With a slow network (the VPN relay, ~300 ms) the in-scope push was killed with the scope after the server had stored the save, and the detached push then sent it again and logged `unchanged` (#113).
+On Steam's "Sair do jogo" the wrapper uploads only from the detached `systemd-run` unit; the push inside the game's scope runs only when the game quit by itself (no signal), when that unit could not start, or when it already gave up waiting for the lock (`--wait 300`: a game that outlived the signal by more than that). With a slow network (the VPN relay, ~300 ms) the in-scope push was killed with the scope after the server had stored the save, and the detached push then sent it again and logged `unchanged` (#113).
 
 ### RPCs
 
@@ -605,9 +605,11 @@ Installed, logged in and removed from the panel ("Biblioteca Remota" → "Acesso
 | Node state | `~/.local/share/insertplay/tailscale/state/` |
 | Unit | `~/.config/systemd/user/insertplay-tailscaled.service`, enabled in `default.target`: `tailscaled --tun=userspace-networking --socket=%t/insertplay-tailscaled.sock --outbound-http-proxy-listen=127.0.0.1:41080`. Game mode opens the `deck` session by itself, so it starts ~10 s after boot without `linger`. |
 | Login | `tailscale up --json --reset --accept-dns=false --hostname=<hostname>` in its own unit (`insertplay-tailscale-login`), alive until the device is authorized; its JSON (`AuthURL` and `QR`, a PNG data URL) goes to `tailscale/login.json` and the panel shows the link and the QR code. |
-| Logs | `~/.local/share/tailscale/`, created by `tailscaled` by itself. |
+| Logs | `~/.local/share/insertplay/tailscale/logs/`, through `TS_LOGS_DIR` in the unit. Without it `tailscaled` writes to `~/.local/share/tailscale/` (measured in #110), which another Tailscale of the user may share: the plugin never touches that folder. An install made before this keeps that folder; delete it by hand if nothing else uses it. |
 
-"Remover Tailscale" logs out, disables and deletes the unit, and deletes both folders; the machine still has to be deleted in the Tailscale admin panel.
+"Remover Tailscale" logs out, disables and deletes the unit, and deletes `~/.local/share/insertplay/tailscale/`; the machine still has to be deleted in the Tailscale admin panel. At load the plugin rewrites the unit of an install made by an older version and restarts it once.
+
+Once the device is logged in, `login.json` is deleted: a spent link must not come back the day the device needs a login again.
 
 The plugin runs `systemctl --user` and `systemd-run --user` with `XDG_RUNTIME_DIR=/run/user/<uid>`, the session bus address and without the `LD_LIBRARY_PATH` of Decky's bundle.
 
