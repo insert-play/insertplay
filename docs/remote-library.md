@@ -570,6 +570,16 @@ The plugin rewrites the wrapper and the module at load when their content change
 
 On Steam's "Sair do jogo" the wrapper uploads only from the detached `systemd-run` unit; the push inside the game's scope runs only when the game quit by itself (no signal), when that unit could not start, or when it already gave up waiting for the lock (`--wait 300`: a game that outlived the signal by more than that). With a slow network (the VPN relay, ~300 ms) the in-scope push was killed with the scope after the server had stored the save, and the detached push then sent it again and logged `unchanged` (#113).
 
+Before anything else the wrapper exports `SHARUN_ALLOW_LD_PRELOAD=1` and appends `${XDG_DATA_HOME:-$HOME/.local/share}` to `XDG_DATA_DIRS`, so Steam's overlay runs inside emulators and Remote Play has video (#115). Steam's streaming log of a Steam Machine → Deck stream with a native emulator showed `Changing record window` and audio, but never `Adding window … for process` or `Streamed game has created a window`. Those come from the overlay, which needs both `gameoverlayrenderer.so` (preloaded) and its Vulkan layer `steamoverlayvulkanlayer.so`:
+
+| Game | Overlay `.so` | Vulkan layer | Cause |
+|---|---|---|---|
+| Heart of Darkness (DuckStation AppImage) | loaded | missing | the start script sets `XDG_DATA_HOME` to the card, where the Vulkan loader looks for implicit layers |
+| New Super Mario Bros. Wii (Dolphin "anylinux" AppImage, sharun) | missing | loaded | sharun's own loader ignores `LD_PRELOAD` unless `SHARUN_ALLOW_LD_PRELOAD=1` |
+| Proton games | loaded | loaded | streamed with video |
+
+With both variables (measured 2026-12-18, Deck as host, Machine as client) both games logged `Streamed game has created a window` / `Starting desktop stream`, and the NSMB Wii picture showed on the Machine. Without them, DuckStation went back to no video.
+
 ### RPCs
 
 | Method | Returns |

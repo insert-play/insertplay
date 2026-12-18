@@ -593,6 +593,27 @@ def test_wrapper_without_module_runs_the_game(tmp_path):
 
 
 @linux
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+@pytest.mark.parametrize("key", [KEY, "not-a-key"])
+def test_wrapper_lets_steam_overlay_reach_the_game(tmp_path, key):
+    """#115: the overlay's Vulkan layer stays findable when a start script moves
+    XDG_DATA_HOME, and sharun AppImages keep LD_PRELOAD; also on the early exec paths."""
+    home = str(tmp_path / "home")
+    install.install(home)
+    os.remove(os.path.join(home, "lib", install.ENTRY_NAME))
+    out = tmp_path / "env"
+    env = {k: v for k, v in os.environ.items() if k not in ("XDG_DATA_HOME", "XDG_DATA_DIRS", "SHARUN_ALLOW_LD_PRELOAD")}
+    env.update(INSERTPLAY_HOME=home, HOME=str(tmp_path))
+    script = f'XDG_DATA_HOME=/card; echo "$SHARUN_ALLOW_LD_PRELOAD|$XDG_DATA_DIRS" > "{out}"'
+    done = subprocess.run(
+        ["/bin/bash", install.wrapper_path(home), key, str(tmp_path), "--", "/bin/bash", "-c", script],
+        env=env, timeout=30,
+    )
+    assert done.returncode == 0
+    assert out.read_text().strip() == f"1|/usr/local/share:/usr/share:{tmp_path}/.local/share"
+
+
+@linux
 @pytest.mark.skipif(not _bash(), reason="needs bash, flock and /usr/bin/python3")
 def test_wrapper_with_sync_off_runs_the_game_directly(tmp_path):
     home = str(tmp_path / "home")

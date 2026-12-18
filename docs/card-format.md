@@ -161,6 +161,7 @@ The plugin starts the shortcut as `exe args --guid <guid>`. The template's [`ins
 Keep paths in the emulator's settings relative to its data folder, so the card works under any mount point.
 
 - **PCSX2 and OpenGL:** use PCSX2 2.8 or later. With 2.6.3 under gamescope, the OpenGL renderer kept the window's initial 640×480 size and the picture filled only the bottom-left quarter of the screen until the renderer was switched ([#32](https://github.com/insert-play/insertplay/issues/32)). To update, replace the AppImage and keep the data folder; savestates from an older version may not load, memory cards are unaffected.
+- **Remote Play:** Steam streams a game's window only when its overlay runs inside the game ([#115](https://github.com/insert-play/insertplay/issues/115)). Without it, the other device gets sound and a black screen. Two things in a start script keep it out: pointing `XDG_DATA_HOME` at the card hides the overlay's Vulkan layer (`~/.local/share/vulkan/implicit_layer.d`), and AppImages built with sharun (the "anylinux" builds, e.g. Dolphin's) drop `LD_PRELOAD`. For Remote Library games the plugin's launch wrapper fixes both: it sets `SHARUN_ALLOW_LD_PRELOAD=1` and appends the user's data folder to `XDG_DATA_DIRS`. A card that is not in the library has no wrapper: set the same two variables in its start script.
 - **DuckStation's first start:** without settings, DuckStation opens its setup wizard instead of the game. Put a minimal `duckstation/settings.ini` on the card (and the BIOS in `duckstation/bios/`):
 
   ```ini
