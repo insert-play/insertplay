@@ -31,6 +31,15 @@ shift 3
 # drop LD_PRELOAD (Dolphin) unless SHARUN_ALLOW_LD_PRELOAD is set.
 export SHARUN_ALLOW_LD_PRELOAD=1
 export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:${XDG_DATA_HOME:-$HOME/.local/share}"
+# A card that ignores Steam's stop signals so its AppImage stays mounted while the emulator
+# closes (#115) has that AppImage's FUSE process killed by Steam afterwards, which leaves a dead
+# mount in /tmp. Unmount the user's dead AppImage mounts before the next game.
+while read -r _ mnt type _; do
+	[[ "$mnt" == /tmp/.mount_* && "$type" == fuse.* ]] || continue
+	timeout 2 stat -t "$mnt" >/dev/null 2>&1 && continue
+	fusermount -u "$mnt" 2>/dev/null || fusermount3 -u "$mnt" 2>/dev/null
+	rmdir "$mnt" 2>/dev/null
+done </proc/mounts 2>/dev/null
 [[ "$key" =~ ^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|steam-[0-9]{1,10})$ ]] || exec "$@"
 D="${INSERTPLAY_HOME:-$HOME/.local/share/insertplay}"
 ENTRY="$D/lib/insertplay-saves.py"

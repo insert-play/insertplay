@@ -550,6 +550,7 @@ The card and the manifest are not changed. A card whose `exe` is not a shell, or
 - downloads the save, runs the script without `exec` and uploads at the end;
 - after Steam's "Sair do jogo", which kills the whole game ~1.7 s after SIGTERM (measured: [steam-api-notes.md](steam-api-notes.md#save-sync-launch-hook-issue-63-stage-0-measured-2026-11-14-steamos-395-decky-v331)), starts the upload in a detached `systemd-run --user` unit that waits for the lock;
 - holds a `flock` on `saves/locks/<key>.lock` for the whole game (the game inherits it);
+- before anything else, unmounts the user's dead AppImage mounts (`/tmp/.mount_*` whose `stat` fails), left when Steam kills an AppImage's FUSE process that a card kept alive on purpose ([card-format.md](card-format.md), #115);
 - falls back to running the command directly when `python3` or its module is missing, sync is off, the card is not the game, or no strategy is found.
 
 The plugin also uploads when Steam reports the game closed, as a safety net. The wrapper lives outside the plugin folder so it keeps working when the plugin is removed.
