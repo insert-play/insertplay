@@ -248,10 +248,33 @@ def _ssl_context():
 class Client:
     """GET on the web API. Errors never carry the URL: it has the key."""
 
-    def __init__(self, user: str, key: str, opener=None):
+    # RA answers 429 to bursts: space the calls out and back off when it still happens
+    MIN_INTERVAL = 1.0
+    RETRIES = 6
+
+    def __init__(self, user: str, key: str, opener=None, sleep=time.sleep, clock=time.monotonic):
         self.user, self.key, self.opener = user, key, opener
+        self.sleep, self.clock, self.last = sleep, clock, None
 
     def call(self, endpoint: str, params: dict):
+        for attempt in range(self.RETRIES):
+            if self.last is not None:
+                wait = self.MIN_INTERVAL - (self.clock() - self.last)
+                if wait > 0:
+                    self.sleep(wait)
+            self.last = self.clock()
+            try:
+                return self._call(endpoint, params)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 429 or attempt == self.RETRIES - 1:
+                    raise RAError(f"{endpoint}: HTTP {exc.code}" + (" (check RA_USER/RA_API_KEY)" if exc.code in (401, 403) else "")) from None
+                try:
+                    delay = float((exc.headers or {}).get("Retry-After") or 0)
+                except ValueError:
+                    delay = 0
+                self.sleep(max(delay, 5 * 2**attempt))
+
+    def _call(self, endpoint: str, params: dict):
         query = urllib.parse.urlencode({**params, "y": self.key})
         request = urllib.request.Request(f"{API_URL}{endpoint}?{query}", headers={"User-Agent": "InsertPlay-ra-audit/1.0"})
         try:
@@ -261,8 +284,8 @@ class Client:
                 with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=_ssl_context()) as response:
                     body = response.read()
             return json.loads(body)
-        except urllib.error.HTTPError as exc:
-            raise RAError(f"{endpoint}: HTTP {exc.code}" + (" (check RA_USER/RA_API_KEY)" if exc.code in (401, 403) else "")) from None
+        except urllib.error.HTTPError:
+            raise  # call() decides: retry on 429, RAError otherwise
         except (urllib.error.URLError, OSError) as exc:
             raise RAError(f"{endpoint}: {type(exc).__name__}: {getattr(exc, 'reason', exc)}") from None
         except ValueError:

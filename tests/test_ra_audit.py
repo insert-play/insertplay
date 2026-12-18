@@ -230,3 +230,18 @@ def test_delete_refuses_paths_outside_root_or_missing(tmp_path):
     assert ra_audit.main(["delete", str(lst), "--root", str(roms), "--yes"]) == 1
     assert (roms / "NES" / "a.zip").exists()
     assert (tmp_path / "outside.zip").exists()
+
+
+def test_client_backs_off_on_429():
+    answers = [429, 429, 200]
+    sleeps = []
+
+    def opener(request):
+        code = answers.pop(0)
+        if code != 200:
+            raise ra_audit.urllib.error.HTTPError(request.full_url, code, "slow down", {"Retry-After": "7"}, None)
+        return b"[]"
+
+    client = ra_audit.Client("user", "KEY", opener, sleep=sleeps.append, clock=lambda: 0.0)
+    assert client.call("API_GetGameList.php", {"i": 1}) == []
+    assert sleeps == [7, 1, 10, 1]  # Retry-After; 1 s spacing; 5 * 2**1; spacing
