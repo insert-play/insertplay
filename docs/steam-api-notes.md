@@ -124,6 +124,25 @@ The Steam client of 2026-11-13 (`sSteamBuildDate: Nov 13 2026`, same build on th
 
 `spike.mjs` on the same day: 14/14 OK. `steamwebhelper` idle at 4–15% CPU.
 
+
+## Steam client of 2026-12-16: ES modules, Decky 4 (measured 2026-12-17, Deck, SteamOS 3.9.8)
+
+The Steam client of 2026-12-16 (`sSteamBuildDate: Dec 16 2026 16:39:07`, `nSteamVersion` 1797451042; SteamOS unchanged, 3.9.8 / 20261208.2) loads its UI as ES modules.
+
+- **Decky 3.3.1 stops loading** in it: `plugin_loader` logs "Loading Decky frontend!", `window.deckyHasLoaded` is `true`, but `DFL` / `DeckyPluginLoader` never appear and no plugin loads (upstream issue SteamDeckHomebrew/decky-loader#1027). **Decky v4.0.0** (2026-12-16) fixes it. Its `@decky/ui` 5.x adds `findVar` / `findScope` / `findModuleScopeByVar`: objects that are no longer exported can be found among the variables of a module's scope.
+- **`GetSections` class:** no longer an export (`findModuleExport` finds nothing, `achievements patch: sections: class with prototype.GetSections not found`). `findVar` with the same shape test finds it. Patching its prototype works as before.
+- **QueryClient** and the **mobx `observable`** are still exports.
+- **Achievement query kinds:**
+
+| Before | Since 2026-12-16 |
+|---|---|
+| `["achievements", appid, "schema"]` | `["achievements", appid, "schema_v2"]`: same data shape; achievements may carry `min_progress` / `max_progress` |
+| `["achievements", appid, "user_achievements", steamid]` | the same, plus `["achievements", appid, "local_user_achievements", steamid]` with the same shape |
+| `globalpercentages` | unchanged |
+| `summary` (derived) | `["achievements", appid, "summary", steamid, t1, t2, t3]`, derived by Steam from the others: `{achievements, achievable, unlocked: {total, base, dlc, rare}, groups, groups_achievable, groups_completed, has_groups}` |
+
+- **Icon URLs:** the hook that reads the schema (`useQuery` with a `select`) maps each `icon_achieved` / `icon_unachieved` through `fnGetAchievementIconURL` from a React context (default `<CDN>/community_assets/images/apps/<appid>/<icon>`; in the client, `https://steamloopback.host/clientassets/achievements/<appid>/<icon>`). An absolute RA URL turns into `…/clientassets/achievements/<appid>/https://media.retroachievements.org/…` and the image is blank. The plugin wraps the `select` of the schema query of a card appid: Steam's `select` still runs (it names the base set "Jogo base"), then the RA URLs are put back. The data in the cache is not the plugin's object: TanStack's structural sharing copies it. So the wrapper finds the card by `data.appid`.
+- **Result on the Deck:** with the plugin patched, the Heart of Darkness list shows "5/21 conquistas alcançadas (24%)" with RA badges and dates, and the "Conquistas 5/21" section shows in "Suas coisas". ETS2 icons (Steam) are unchanged. `spike.mjs`: every item OK.
 ## Achievements on a shortcut (issue #24, measured 2026-11-01, SteamOS 3.9.5)
 
 > **Partly obsolete since the Steam client of 2026-11-13:** the list page and the game page section read the queries described in [Achievement Sets page](#achievement-sets-page-issue-30-measured-2026-11-14-steamos-395-steam-client-of-2026-11-13). What still holds: finding objects by shape, `GetSections`, `appDetailsStore.GetAchievements` (in-game overlay) and the render-loop rules below. The achievements store row is history: the plugin no longer patches it.

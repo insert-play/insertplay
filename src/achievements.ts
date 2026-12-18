@@ -12,6 +12,10 @@
 //   "user_achievements", steamid]`). For a card shortcut the plugin swaps their `queryFn`
 //   in `QueryClient.defaultQueryOptions`, so Steam fetches from the plugin instead of its
 //   service (which answers "no achievements" for a shortcut);
+// - since the Steam client of 2026-12-16 (ES modules, Decky 4) "schema" is "schema_v2",
+//   "local_user_achievements" joins "user_achievements", the `GetSections` class is no
+//   longer exported (found with `findVar`) and the schema query's `select` rewrites the icon
+//   URLs, so the RA ones are put back (docs/steam-api-notes.md);
 // - the card's RA game is Steam's base-game set, and each RA subset it lists is one more set,
 //   named after the subset ("[Subset - Multiplayer]" → "Multiplayer");
 // - NEVER write an observable or the query cache inside something Steam calls while
@@ -24,6 +28,7 @@
 //   `details.achievements` itself is never written.
 
 import { Patch, afterPatch, callOriginal, findModuleExport, replacePatch } from "@decky/ui";
+import * as ui from "@decky/ui";
 import { RaGame, SteamAchievement } from "./backend";
 import { currentSteamId } from "./steam";
 
@@ -31,7 +36,13 @@ declare const appDetailsStore: any;
 
 /** Steam's base-game set: the page names it "Jogo base". The RA subsets follow, 1..n. */
 const BASE_SET = 0;
-const QUERY_KINDS = new Set(["schema", "globalpercentages", "user_achievements"]);
+/** Steam client of 2026-12-16: "schema" became "schema_v2" (same shape, plus optional
+ *  `min_progress`/`max_progress`) and "local_user_achievements" joined "user_achievements"
+ *  (same shape). Both names are kept for the older client. The new "summary" query is
+ *  derived from these by Steam itself. */
+const SCHEMA_KINDS = new Set(["schema", "schema_v2"]);
+const USER_KINDS = new Set(["user_achievements", "local_user_achievements"]);
+const QUERY_KINDS = new Set([...SCHEMA_KINDS, ...USER_KINDS, "globalpercentages"]);
 
 interface SetAchievement {
   internal_key: number;
@@ -195,7 +206,7 @@ function build(appid: number, gameIds: number[], games: RaGame[]): Shown {
 
 /** Data of one query of a card shortcut, same identity while the progress is the same. */
 function queryData(appid: number, s: Shown, kind: string, steamid: string): object | undefined {
-  if (kind === "schema") return s.schema;
+  if (SCHEMA_KINDS.has(kind)) return s.schema;
   if (kind === "globalpercentages") return s.percentages;
   // another user (friend comparison), or the account is not known yet: Steam's answer
   // for a shortcut, which is empty
@@ -278,6 +289,48 @@ function queryFnFor(id: string, appid: number, kind: string, steamid: string): (
   return fn;
 }
 
+const selects = new WeakMap<Function, (data: any) => any>();
+const ourSelects = new WeakSet<Function>();
+const withIcons = new WeakMap<object, object>();
+
+/** Since the Steam client of 2026-12-16 the schema query's `select` turns each icon into a
+ *  URL under Steam's own host (`fnGetAchievementIconURL`: `…/clientassets/achievements/<appid>/<icon>`),
+ *  which breaks the RA badge URLs. The wrapper keeps the rest of Steam's `select` (the base
+ *  set's name) and puts the RA URLs back, for a card shortcut only. The cached data is
+ *  not our object (TanStack's structural sharing copies it), so the card is told by appid. Same identity per Steam
+ *  `select` and per result: the query memoizes on both. */
+function selectFor(original: Function): (data: any) => any {
+  let wrapped = selects.get(original);
+  if (!wrapped) {
+    wrapped = function (this: unknown, data: any) {
+      const result = original.call(this, data);
+      const ours = shown.get(Number(data?.appid))?.schema as { groups: { achievements: SetAchievement[] }[] } | undefined;
+      if (!ours || !result || typeof result !== "object") return result;
+      let fixed = withIcons.get(result);
+      if (!fixed) {
+        const icons = new Map<number, SetAchievement>();
+        for (const g of ours.groups) for (const a of g.achievements) icons.set(a.internal_key, a);
+        const next: object = {
+          ...result,
+          groups: (result.groups ?? []).map((g: any) => ({
+            ...g,
+            achievements: (g.achievements ?? []).map((a: any) => {
+              const mine = icons.get(a.internal_key);
+              return mine ? { ...a, icon_achieved: mine.icon_achieved, icon_unachieved: mine.icon_unachieved } : a;
+            }),
+          })),
+        };
+        withIcons.set(result, next);
+        fixed = next;
+      }
+      return fixed;
+    };
+    selects.set(original, wrapped);
+    ourSelects.add(wrapped);
+  }
+  return wrapped;
+}
+
 const appDetailsCache = new WeakMap<object, { details: object; result: object }>();
 
 /** Adds "achievements" to the sections (after "nonsteam"; the page lays them out in its own
@@ -296,10 +349,20 @@ function addSection(sections: Set<string>): Set<string> {
   return out;
 }
 
+/** A Steam object found by its shape: an export or, since the Steam client of 2026-12-16 (ES
+ *  modules, Decky 4), a variable of a module's scope that is no longer exported (the
+ *  game-page class with `GetSections`). `findVar` exists only in Decky 4's @decky/ui. */
+function findSteam(filter: (e: any) => boolean): any {
+  const found = findModuleExport(filter);
+  if (found) return found;
+  const findVar = (ui as any).findVar;
+  return typeof findVar === "function" ? findVar(filter) : undefined;
+}
+
 /** Each part of the patch, found by shape. Throws when its Steam object is not found. */
 const PARTS: Record<string, () => Patch[]> = {
   sections() {
-    const Sections = findModuleExport(
+    const Sections = findSteam(
       (e: any) => typeof e === "function" && typeof e.prototype?.GetSections === "function",
     );
     if (!Sections) throw new Error("class with prototype.GetSections not found");
@@ -344,7 +407,7 @@ const PARTS: Record<string, () => Patch[]> = {
     ];
   },
   queries() {
-    const client = findModuleExport(
+    const client = findSteam(
       (e: any) =>
         e &&
         typeof e === "object" &&
@@ -367,10 +430,14 @@ const PARTS: Record<string, () => Patch[]> = {
         const steamid = String(key[3] ?? "");
         const id = `${appid}|${kind}|${steamid}`;
         const fn = queryFnFor(id, appid, kind, steamid);
-        if (ret.queryFn === fn) return ret;
-        if (typeof ret.queryFn !== "function") return ret;
-        steamQueryFns.set(id, ret.queryFn);
-        return { ...ret, queryFn: fn };
+        let out = ret;
+        if (ret.queryFn !== fn && typeof ret.queryFn === "function") {
+          steamQueryFns.set(id, ret.queryFn);
+          out = { ...out, queryFn: fn };
+        }
+        if (SCHEMA_KINDS.has(kind) && typeof ret.select === "function" && !ourSelects.has(ret.select))
+          out = { ...out, select: selectFor(ret.select) };
+        return out;
       }),
     ];
   },
