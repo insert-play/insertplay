@@ -29,4 +29,10 @@ export XDG_DATA_HOME="$SD_ROOT"
 # copying to the card can drop the exec bit
 chmod +x "$EMULATOR" 2>/dev/null || true
 cd "$SD_ROOT"
+# "Sair do jogo" also signals the AppImage's FUSE process, which unmounts the AppImage while
+# DuckStation is still closing: it then crashes (SIGABRT) before writing a pending memory card
+# save or its resume state. Started with these signals ignored, the FUSE process keeps the mount;
+# DuckStation installs its own INT/TERM handlers, so it still closes cleanly. Measure another
+# emulator before copying this line: one without handlers would ignore the signals and be killed.
+trap '' INT TERM HUP
 exec "$EMULATOR" -nogui -fullscreen "$GAME"

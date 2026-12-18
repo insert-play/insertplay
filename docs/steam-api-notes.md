@@ -495,6 +495,23 @@ What `src/remote-play.ts` does on top of the signal above. The local and remote 
 
 `forceUpdate()` on that button instance showed "Transmitir de: steammachine" at once. The plugin now does that after every change it writes to the local overview, on the open page of that appid only, from a timer. With it, the same stream ended with "Transmitir" on the page.
 
+## Stopping an AppImage emulator (#115, measured 2026-12-18)
+
+DuckStation (AppImage, build 0.1-11609) left a SIGABRT core dump every time Steam stopped it, on both devices, with or without Remote Play (dumps from 2026-12-15 too). Its stderr showed `Received CTRL+C, attempting graceful shutdown` and, 10 ms later, `Aborting application.`: DuckStation's crash handler, not its second-signal path. The stack in `coredumpctl` ends inside that handler's own backtrace, so the first fault is not visible.
+
+- **Timeline** (Heart of Darkness on the Machine, polling `/proc` every 5 ms during `TerminateApp`): DuckStation got the signal at .484; the AppImage's mount was gone from `/proc/mounts` at .490; `Aborting application.` at .495. The FUSE process is the AppImage runtime's own child, in its own session and reparented to Steam's reaper, so Steam reaches it as one of the game's processes, not through the wrapper.
+- **Control:** one `SIGTERM` sent only to DuckStation, with the mount alive: it closed in 0.2 s, no core dump, and wrote `savestates/SLUS-00696_resume.sav` (the card has `SaveStateOnExit = true`). With Steam's stop that file was never written.
+- **What is lost:** DuckStation writes a memory card 5 s (emulated) after the game's last write, and once more on a clean exit. The file write itself is atomic (temporary file + rename, in DuckStation's source), so the card is not corrupted; a save made in the last seconds before "Sair do jogo" and the resume state are lost, and the wrapper then uploads the card without them.
+- **Signals a plain game gets** (test shortcut whose game logged `sigwaitinfo`): `SIGINT` from `srt-launcher-service`; the wrapper also got `SIGTERM` ~100 ms later; the whole scope is killed ~1.7 s after.
+- **Fixes tried on the Deck** (test shortcut, a copy of the HoD card in `/tmp`):
+  | Start | Result |
+  |---|---|
+  | AppImage as on the card | crash, as on the Machine |
+  | `APPIMAGE_EXTRACT_AND_RUN=1` | the runtime stays as DuckStation's parent, dies at the signal and takes DuckStation with it within 20 ms: no crash, no resume state |
+  | extracted `AppRun` run directly (`APPIMAGE` set to the real file: DuckStation finds its portable data folder through it) | clean exit in 0.17 s, resume state written; costs 234 MB extracted and 2.2 s on the first start |
+  | AppImage with `INT`, `TERM`, `HUP` ignored (`env --ignore-signal=INT,TERM,HUP`; `trap '' INT TERM HUP` before `exec` gives the same ignored mask, `SigIgn 0x4003`) | the FUSE process (libfuse installs its handlers only over the default action) kept the mount until Steam's kill; DuckStation closed in 0.18 s, resume state written, no core dump |
+- So the card template ignores those signals before starting the AppImage. It is a card change, not a wrapper one: ignoring them for every game would leave a game without its own handlers running until Steam's kill.
+
 ## Playtime of shortcuts (measured 2026-12-13, SteamOS 3.9.8, Decky v3.3.1)
 
 What `src/playtime.ts` and `src/playtime-model.ts` rely on. Deck: in-memory wraps and one test shortcut (`IP Teste PT`, `/usr/bin/sleep 75`), all removed at the end. Machine: read only, no game running.
