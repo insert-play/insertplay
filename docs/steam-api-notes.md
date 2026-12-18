@@ -511,6 +511,19 @@ DuckStation (AppImage, build 0.1-11609) left a SIGABRT core dump every time Stea
   | extracted `AppRun` run directly (`APPIMAGE` set to the real file: DuckStation finds its portable data folder through it) | clean exit in 0.17 s, resume state written; costs 234 MB extracted and 2.2 s on the first start |
   | AppImage with `INT`, `TERM`, `HUP` ignored (`env --ignore-signal=INT,TERM,HUP`; `trap '' INT TERM HUP` before `exec` gives the same ignored mask, `SigIgn 0x4003`) | the FUSE process (libfuse installs its handlers only over the default action) kept the mount until Steam's kill; DuckStation closed in 0.18 s, resume state written, no core dump |
 - So the card template ignores those signals before starting the AppImage. It is a card change, not a wrapper one: ignoring them for every game would leave a game without its own handlers running until Steam's kill.
+- **Dead mounts.** With the signals ignored, the FUSE process of a classic AppImage (DuckStation, PCSX2) outlives the emulator until Steam's kill (it did not exit in the 1.4 s left), and the kill leaves a dead `/tmp/.mount_*` entry (`stat`: "Transport endpoint is not connected"). `fusermount -u` as the user removes it; the launch wrapper does that for dead `/tmp/.mount_*` FUSE mounts before each game (a live mount next to a dead one was left alone). Dolphin's runtime (sharun) unmounted by itself.
+
+**Other emulators** (same day, Deck, each stopped with `TerminateApp` after 30–50 s, `/proc` polled every 2 ms; masks from `SigCgt`):
+
+| Emulator (card) | Own INT/TERM handler | Stopped by Steam, as on the cards | With `trap '' INT TERM HUP` | On the cards |
+|---|---|---|---|---|
+| PCSX2 (Simpsons Hit & Run) | yes: graceful shutdown, a second signal forces it (same code base as DuckStation) | `Aborting application.`, SIGABRT core dump, like DuckStation | closed in 0.55 s, no core dump; FUSE kept until the kill (dead mount) | trap added |
+| Dolphin (NSMB Wii, sharun AppImage) | yes: "A signal was received. A second signal will force Dolphin to stop." | closed in 0.13 s; its FUSE process exited at Steam's TERM 0.2 s after the INT (`FUSE loop exited with error: 15`). No crash, but only by that margin | closed in 0.14 s, mount kept until then, no dead mount | trap added |
+| Cemu (Super Mario 3D World) | yes, but it is `_Exit(0)` (Cemu's source: "there's no clean exit pathway") | gone in ~50 ms, no core dump | the same, plus a dead mount | unchanged: nothing runs on exit |
+| Xenia edge (NFS Carbon; the start script runs it without `exec`) | no: only SDL's, which SDL installs only over the default action | not closed by the signal: killed ~2 s later, no core dump | ignored the signal, killed at the same time | unchanged: the trap changes nothing |
+| LAS-Recomp (Link's Awakening) | yes | gone in ~50 ms; runs extracted (`APPIMAGE_EXTRACT_AND_RUN`), no FUSE mount | not tried | unchanged |
+
+Forza Horizon's card runs Pinyon Shift (a native binary), not its Xenia AppImage. Booting NFS Carbon in Xenia changed its save each time (pushed as `uploaded`, rev 2 and 3; the previous one is kept as a server backup).
 
 ## Playtime of shortcuts (measured 2026-12-13, SteamOS 3.9.8, Decky v3.3.1)
 
