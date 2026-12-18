@@ -80,7 +80,8 @@ function componentKind(type: (...args: any[]) => any): ComponentKind {
   if (source.includes("BHasCurrentUser") && source.includes("Settings_Title")) return "settings";
   if (source.includes("bInPagedSettingsDialog") && source.includes("OnInstallFolderChanges")) return "frame";
   if (source.includes("?.folder") && source.includes("?.drive") && source.length < 400) return "bridge";
-  if (source.includes("DriveUsageOther") && source.includes("nFreeSpace")) return "chart";
+  // "DriveUsageOther" until the client of 2026-11; "ContentManagement_UsedByOther" since 2026-12-16
+  if ((source.includes("DriveUsageOther") || source.includes("ContentManagement_UsedByOther")) && source.includes("nFreeSpace")) return "chart";
   if (source.includes("ContentManagement_Items") && source.includes("rowRenderer")) return "inventory";
   if (source.includes("ContentManagement_UninstallButton") && source.includes("onButtonDown")) return "row";
   return "generic";
@@ -160,10 +161,12 @@ function addInsertPlayChart(
   const residualLabel = labelChildren[residualLabelIndex] as any;
   const residualParts = elementChildren(residualLabel);
   if (residualParts.length < 3) throw new Error("residual label amount not found");
+  // the amount is the last part: since the client of 2026-12-16 an info icon precedes it
+  const amountAt = residualParts.length - 1;
   const patchedResidualLabel = cloneElement(
     residualLabel,
     {},
-    [...residualParts.slice(0, 2), cloneElement(residualParts[2] as any, {}, formatBytes(residualAfter))],
+    [...residualParts.slice(0, amountAt), cloneElement(residualParts[amountAt] as any, {}, formatBytes(residualAfter))],
   );
   const patchedLabels = cloneElement(labels, {}, [
     ...labelChildren.slice(0, residualLabelIndex),
