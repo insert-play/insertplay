@@ -3,7 +3,8 @@
 //
 // Device: `--device <name>` (in any position) or INSERTPLAY_DEVICE; without either, the
 // config "default" (the dev Steam Deck). On a device with "role": "prod" the commands
-// that change the device (deploy, remove, restart, stage-card, setup-access) require
+// that change the device (deploy, remove, restart, stage-card, setup-access, suspend,
+// ra-audit-delete) require
 // `--confirm-prod`.
 //
 //   node scripts/deck.mjs check              diagnostics: ssh, Steam (CEF), Decky, deploy access
@@ -25,6 +26,10 @@
 //   node scripts/deck.mjs mount [X] [path] [--ro]   Windows: maps the device's mounted cards
 //                                            (/run/media/deck) as drive X: (default S:) via SSHFS-Win
 //   node scripts/deck.mjs unmount [X]        removes that drive
+//   node scripts/deck.mjs ra-audit [roms dir] [--label X] [--refresh]   which ROMs RetroAchievements
+//                                            recognises: hashes on the device, report in out/ra-audit/<label>/
+//   node scripts/deck.mjs ra-audit-delete [--label X] [--yes]   removes the ROMs in that unsupported.txt
+//                                            and their playlist entries (dry run without --yes)
 //
 // Library server (the BeaglePlay), a device with "role": "server" (use --device server):
 //   node scripts/deck.mjs reindex            indexes now (no QUIET_MIN wait), then prints status.json
@@ -32,7 +37,7 @@
 //                                            skipped folders and why
 import { spawn, spawnSync } from "node:child_process";
 import { createSocket } from "node:dgram";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Socket } from "node:net";
 import { lookup } from "node:dns/promises";
 import { homedir, networkInterfaces } from "node:os";
@@ -45,7 +50,7 @@ const CONFIG_PATH = join(ROOT, "deck.config.json");
 const STAGE = "/tmp/insertplay-decky";
 const DEPLOY = "/etc/insertplay-dev/deploy-plugin.sh";
 
-const MUTATING = new Set(["deploy", "remove", "restart", "stage-card", "setup-access", "suspend"]);
+const MUTATING = new Set(["deploy", "remove", "restart", "stage-card", "setup-access", "suspend", "ra-audit-delete"]);
 
 /** Config of a device: `{ name, host, user, role, wifi? }`. Accepts the old format
  *  (`{ host, user }` at the root), treated as the "deck" device. */
@@ -428,6 +433,94 @@ function deploy(cfg, skipBuild) {
     `sudo rsync -a --delete ${STAGE}/ ~/homebrew/plugins/InsertPlay/ && sudo systemctl restart plugin_loader`]).code;
 }
 
+// ---- ra-audit: which ROMs RetroAchievements recognises (tools/ra-audit, see tools/README.md) ----
+
+const RA_STAGE = "/tmp/insertplay-ra-audit";
+const RA_OUT = join(ROOT, "out", "ra-audit");
+const RA_DEFAULT_ROMS = "/run/media/deck/*/steamapps/common/RetroArch/roms";
+
+/** Single-quoted for bash. */
+const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+
+/** Value of `--name X` (removed from `rest`), or undefined. */
+function takeOption(rest, name) {
+  const i = rest.indexOf(name);
+  if (i < 0) return undefined;
+  const value = rest[i + 1];
+  if (!value || value.startsWith("--")) throw new Error(`${name} needs a value`);
+  rest.splice(i, 2);
+  return value;
+}
+
+/** The PC's Python 3: the report runs here, where the API key is. */
+function localPython() {
+  for (const cmd of [process.env.INSERTPLAY_PYTHON, "python", "python3", "py"].filter(Boolean)) {
+    const r = spawnSync(cmd, ["--version"], { encoding: "utf8" });
+    if (r.status === 0 && /Python 3\./.test(`${r.stdout}${r.stderr}`)) return cmd;
+  }
+  throw new Error("Python 3 not found on this PC (set INSERTPLAY_PYTHON)");
+}
+
+function sendRaTool(cfg, extra = []) {
+  if (ssh(cfg, `rm -rf ${RA_STAGE} && mkdir -p ${RA_STAGE}`).code !== 0) return false;
+  const target = `${cfg.user}@${cfg.host}`;
+  return run("scp", ["-q", "-o", "BatchMode=yes", "tools/ra-audit/ra_audit.py", ...extra, `${target}:${RA_STAGE}/`]).code === 0;
+}
+
+/** Hashes the ROMs on the device (no 3 GB over Wi-Fi), brings hashes.json back and
+ *  classifies it here against RetroAchievements. Changes nothing on the device. */
+function raAudit(cfg, rest) {
+  const args = [...rest];
+  let label = takeOption(args, "--label");
+  const refresh = args.includes("--refresh");
+  const dirArg = args.find((a) => !a.startsWith("--"));
+  const found = ssh(cfg, dirArg ? `cd ${shq(dirArg)} && pwd -P` : `for d in ${RA_DEFAULT_ROMS}; do [ -d "$d" ] && echo "$d"; done`, { capture: true });
+  const dirs = found.out.split("\n").filter(Boolean);
+  if (found.code !== 0 || dirs.length !== 1) {
+    console.error(dirs.length > 1 ? `more than one RetroArch ROM folder; pass one:\n  ${dirs.join("\n  ")}` : `ROM folder not found: ${dirArg ?? RA_DEFAULT_ROMS}`);
+    return 1;
+  }
+  const dir = dirs[0];
+  label ??= dir.match(/^\/run\/media\/[^/]+\/([^/]+)/)?.[1] ?? dir.split("/").filter(Boolean).pop();
+  const out = join(RA_OUT, label);
+  mkdirSync(out, { recursive: true });
+  if (!sendRaTool(cfg)) return 1;
+  console.log(`hashing ${dir} on ${cfg.name}...`);
+  if (ssh(cfg, `python3 ${RA_STAGE}/ra_audit.py hash ${shq(dir)} -o ${RA_STAGE}/hashes.json`).code !== 0) return 1;
+  const target = `${cfg.user}@${cfg.host}`;
+  if (run("scp", ["-q", "-o", "BatchMode=yes", `${target}:${RA_STAGE}/hashes.json`, join(out, "hashes.json")]).code !== 0) return 1;
+  const report = ["tools/ra-audit/ra_audit.py", "report", join(out, "hashes.json"), "-o", out, ...(refresh ? ["--refresh"] : [])];
+  const code = run(localPython(), report).code;
+  if (code === 0) console.log(`review ${join(out, "unsupported.txt")}, then: deck.mjs ra-audit-delete --label ${label}`);
+  return code;
+}
+
+/** Removes the ROMs listed in out/ra-audit/<label>/unsupported.txt and their playlist entries.
+ *  Dry run unless --yes. */
+function raAuditDelete(cfg, rest) {
+  const args = [...rest];
+  let label = takeOption(args, "--label");
+  if (!label) {
+    const labels = existsSync(RA_OUT) ? readdirSync(RA_OUT).filter((d) => existsSync(join(RA_OUT, d, "unsupported.txt"))) : [];
+    if (labels.length !== 1) {
+      console.error(labels.length ? `pass --label (${labels.join(", ")})` : "run ra-audit first");
+      return 1;
+    }
+    label = labels[0];
+  }
+  const out = join(RA_OUT, label);
+  const list = join(out, "unsupported.txt");
+  if (!existsSync(list)) {
+    console.error(`${list} does not exist: run ra-audit first`);
+    return 1;
+  }
+  const { root } = JSON.parse(readFileSync(join(out, "hashes.json"), "utf8"));
+  const playlists = root.replace(/\/roms\/?$/, "/playlists");
+  if (!sendRaTool(cfg, [list])) return 1;
+  const yes = args.includes("--yes") ? " --yes" : "";
+  return ssh(cfg, `python3 ${RA_STAGE}/ra_audit.py delete ${RA_STAGE}/unsupported.txt --root ${shq(root)} --playlists ${shq(playlists)}${yes}`).code;
+}
+
 /** Writes the plugin zip to the card using the plugin's same
  *  write_card_package (validates the zip before replacing the previous one).
  *  `--version` changes the version only in the zip: used to test "newer card". */
@@ -682,6 +775,10 @@ async function main() {
     case "toasts":
       // toasts are drawn in their own CEF window; the plain screenshot misses them
       return screenshot(cfg, rest[0] ?? "toasts", (t) => t.title.startsWith("notificationtoasts"));
+    case "ra-audit":
+      return raAudit(cfg, rest);
+    case "ra-audit-delete":
+      return raAuditDelete(cfg, rest);
     case "rpc": {
       if (!rest[0]) throw new Error("usage: deck.mjs rpc <method> [JSON args...]");
       const args = rest.slice(1).map((a) => JSON.parse(a));
@@ -696,7 +793,7 @@ async function main() {
       return 0;
     }
     default:
-      console.error("usage: node scripts/deck.mjs check|eval|ssh|deploy|restart|remove|logs|setup-access|stage-card|screenshot|panel|toasts|rpc|wake|suspend|mount|unmount");
+      console.error("usage: node scripts/deck.mjs check|eval|ssh|deploy|restart|remove|logs|setup-access|stage-card|screenshot|panel|toasts|rpc|wake|suspend|mount|unmount|ra-audit|ra-audit-delete");
       return 2;
   }
 }
