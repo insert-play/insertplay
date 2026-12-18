@@ -181,12 +181,55 @@ function injectLocal(appid: number, copies: RemoteCopy[]): void {
       const cur = list[i + 1];
       return cur?.clientid === e.clientid && cur.display_status === e.display_status && cur.client_name === e.client_name;
     });
+  let changed = !same;
   if (!same) o.per_client_data = next;
   const most = here || !ids.length ? "0" : ids[0];
-  if (o.most_available_clientid !== most) o.most_available_clientid = most;
-  if (o.selected_clientid !== client) o.selected_clientid = client;
+  if (o.most_available_clientid !== most) {
+    o.most_available_clientid = most;
+    changed = true;
+  }
+  if (o.selected_clientid !== client) {
+    o.selected_clientid = client;
+    changed = true;
+  }
+  if (changed) redrawPlayButton(appid);
   if (remotes.length) injected.add(appid);
   else injected.delete(appid);
+}
+
+/** The local shortcut's overview is a plain object: Steam makes an overview observable only
+ *  when its own update changes an observable field, and the remote state reaches the local
+ *  shortcut only through this file. So writing `per_client_data` did not redraw the open
+ *  page's play button: it kept "Retomar" after the stream ended, and "Instalar" after the
+ *  other device installed the game (#115, measured on the Deck; re-navigating to the same
+ *  route did not help, leaving the page did). Redraws that button, the class component with
+ *  `ShowStreamingMenu`, found from the page's buttons by shape; after the current task,
+ *  never during a render. */
+function redrawPlayButton(appid: number): void {
+  setTimeout(() => {
+    try {
+      const match = /^\/library\/app\/(\d+)/.exec(currentPath() ?? "");
+      if (!match || Number(match[1]) !== appid) return;
+      const store = SteamUIStore?.m_WindowStore ?? SteamUIStore?.WindowStore;
+      const doc: Document | undefined = store?.SteamUIWindows?.[0]?.BrowserWindow?.document;
+      if (!doc) return;
+      const buttons = new Set<any>();
+      for (const element of Array.from(doc.querySelectorAll('[role="button"]'))) {
+        const key = Object.keys(element).find((name) => name.startsWith("__reactFiber"));
+        let fiber = key ? (element as any)[key] : null;
+        for (let depth = 0; fiber && depth < 12; depth++, fiber = fiber.return) {
+          const node = fiber.stateNode;
+          if (node && typeof node.ShowStreamingMenu === "function" && typeof node.forceUpdate === "function") {
+            if (Number(node.props?.overview?.appid) === appid) buttons.add(node);
+            break;
+          }
+        }
+      }
+      for (const node of buttons) node.forceUpdate();
+    } catch (err) {
+      reportOnce("redraw play button", err);
+    }
+  }, 0);
 }
 
 /** Undoes the injection (no longer paired, or unload): only the local entry stays. */
