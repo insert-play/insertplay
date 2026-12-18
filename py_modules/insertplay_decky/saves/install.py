@@ -24,6 +24,13 @@ fi
 key="$1"
 root="$2"
 shift 3
+# Remote Play needs Steam's overlay in the game: it is what tells Steam which window to stream
+# (#115). Two things kept it out of emulators: the Vulkan layer is found through
+# $XDG_DATA_HOME/vulkan, which a start script may point at the card (DuckStation), so the
+# user's data dir also goes at the end of XDG_DATA_DIRS; and AppImages built with sharun
+# drop LD_PRELOAD (Dolphin) unless SHARUN_ALLOW_LD_PRELOAD is set.
+export SHARUN_ALLOW_LD_PRELOAD=1
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:${XDG_DATA_HOME:-$HOME/.local/share}"
 [[ "$key" =~ ^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|steam-[0-9]{1,10})$ ]] || exec "$@"
 D="${INSERTPLAY_HOME:-$HOME/.local/share/insertplay}"
 ENTRY="$D/lib/insertplay-saves.py"
