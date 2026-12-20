@@ -42,7 +42,7 @@ SYSTEMS = {
     "gb": (4, {".gb"}, {"gb", "game boy", "gameboy"}),
     "gba": (5, {".gba"}, {"gba", "game boy advance"}),
     "gbc": (6, {".gbc"}, {"gbc", "game boy color"}),
-    "nes": (7, {".nes", ".fds", ".unf", ".unif"}, {"nes", "famicom", "fds"}),
+    "nes": (7, {".nes", ".fds", ".unf", ".unif", ".unh"}, {"nes", "famicom", "fds"}),
     "sms": (11, {".sms"}, {"sms", "master system", "mastersystem"}),
     "gamegear": (15, {".gg"}, {"gg", "game gear", "gamegear"}),
     "nds": (18, {".nds"}, {"nds", "ds", "nintendo ds"}),

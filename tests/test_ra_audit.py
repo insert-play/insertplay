@@ -401,3 +401,15 @@ def test_7z_without_7zip_is_an_error_not_a_crash(tmp_path, monkeypatch):
     (tmp_path / "x.7z").write_bytes(b"7z")
     entry = ra_audit.hash_file(str(tmp_path / "x.7z"), "NES/x.7z")
     assert "7-Zip" in entry["error"] and not entry["md5"]
+
+
+def test_unh_is_headerless_nes(tmp_path):
+    roms = tmp_path / "roms" / "NES"
+    roms.mkdir(parents=True)
+    with zipfile.ZipFile(roms / "Game (USA).zip", "w") as zf:
+        zf.writestr("Game (USA).unh", PRG)
+    out = tmp_path / "h.json"
+    assert ra_audit.main(["hash", str(tmp_path / "roms"), "-o", str(out)]) == 0
+    entries = {e["file"]: e for e in json.loads(out.read_text())["entries"]}
+    assert entries["NES/Game (USA).zip"]["system"] == "nes"
+    assert entries["NES/Game (USA).zip"]["md5"] == md5(PRG)
