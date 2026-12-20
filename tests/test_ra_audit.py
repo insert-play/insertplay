@@ -428,3 +428,278 @@ def test_unh_is_headerless_nes(tmp_path):
     entries = {e["file"]: e for e in json.loads(out.read_text())["entries"]}
     assert entries["NES/Game (USA).zip"]["system"] == "nes"
     assert entries["NES/Game (USA).zip"]["md5"] == md5(PRG)
+
+
+# ---- thumbnails --------------------------------------------------------------------------------
+
+PNG = ra_audit.PNG_MAGIC + b"fake"
+ROOT = "/run/media/deck/card/steamapps/common/RetroArch/roms"
+
+
+def test_thumbnail_name_scrubs_retroarch_characters():
+    assert ra_audit.thumbnail_name('Mario & Luigi: X? <"a"> *|`\\/ (USA)') == "Mario _ Luigi_ X_ __a__ _____ (USA)"
+
+
+def test_thumbnail_names_in_retroarch_order():
+    item = {"path": f"{ROOT}/GBA/m.zip#Mario & Luigi (USA) (Rev 1).gba", "label": "Mario & Luigi - Superstar Saga (USA)"}
+    names, write = ra_audit.thumbnail_names(item)
+    assert names == ["Mario _ Luigi (USA) (Rev 1)", "Mario _ Luigi - Superstar Saga (USA)", "Mario _ Luigi - Superstar Saga"]
+    assert write == "Mario _ Luigi - Superstar Saga (USA)"
+    # file name equal to the label and no " (": one name
+    assert ra_audit.thumbnail_names({"path": "/r/NES/Tetris.nes", "label": "Tetris"}) == (["Tetris"], "Tetris")
+    # no label: the file name inside the archive
+    assert ra_audit.thumbnail_names({"path": "/r/NES/a.7z#Game (USA).nes", "label": ""}) == (["Game (USA)", "Game"], "Game (USA)")
+
+
+def test_thumbnail_system_from_db_name():
+    assert ra_audit.thumbnail_system({"db_name": "Nintendo - Family Computer Disk System.lpl"}, "Nintendo - Nintendo Entertainment System.lpl") == "Nintendo - Family Computer Disk System"
+    assert ra_audit.thumbnail_system({"db_name": ""}, "Sega - Game Gear.lpl") == "Sega - Game Gear"
+    assert ra_audit.thumbnail_system({"db_name": "Nintendo - Game Boy.lpl|Nintendo - Game Boy Color.lpl"}, "x.lpl") == "Nintendo - Game Boy"
+    assert ra_audit.thumbnail_system({"db_name": "MAME 2003.lpl"}, "x.lpl") == "MAME"
+
+
+def _hashes(*entries):
+    return {"root": ROOT, "entries": [{"file": f, "system": s, "inner": i, "md5": m, "error": ""} for f, s, i, m in entries]}
+
+
+def test_link_entry_zip_7z_relative_and_mismatch():
+    hashes = _hashes(("GBA/a.zip", "gba", "a.gba", "1" * 32), ("NES/b.7z", "nes", "b.nes", "2" * 32), ("NES/c.nes", "nes", "", "3" * 32))
+    by_file = {e["file"]: e for e in hashes["entries"]}
+    link = lambda path, base="": ra_audit.link_entry({"path": path}, base, ROOT, by_file)  # noqa: E731
+    assert link(f"{ROOT}/GBA/a.zip#a.gba")["md5"] == "1" * 32
+    assert link(f"{ROOT}/NES/b.7z#b.nes")["md5"] == "2" * 32
+    assert link(f"{ROOT}/NES/c.nes")["md5"] == "3" * 32
+    assert link("NES/c.nes", base=ROOT)["md5"] == "3" * 32  # relative to base_content_directory
+    assert link(f"{ROOT}/GBA/../NES/c.nes")["md5"] == "3" * 32
+    assert link(f"{ROOT}/GBA/a.zip#other.gba") is None  # not the ROM that was hashed
+    assert link(f"{ROOT}/GBA/missing.zip#x.gba") is None
+    assert link("/run/media/deck/other/roms/GBA/a.zip#a.gba") is None
+
+
+class ThumbApi:
+    """CachedApi stand-in: game lists by console, GetGame data and images, counting calls."""
+
+    def __init__(self, games, details):
+        self.games, self.details, self.calls = games, details, []
+
+    def game_list(self, console_id):
+        self.calls.append(("list", console_id))
+        return self.games.get(console_id, [])
+
+    def game(self, game_id):
+        self.calls.append(("game", game_id))
+        return self.details[game_id]
+
+    def image(self, path):
+        self.calls.append(("image", path))
+        return PNG + path.encode()
+
+
+GBA = "Nintendo - Game Boy Advance"
+BOX, SNAP = f"{GBA}/Named_Boxarts", f"{GBA}/Named_Snaps"
+
+
+def _thumb_setup():
+    hashes = _hashes(("GBA/ok.zip", "gba", "ok.gba", "a" * 32), ("GBA/wrong.zip", "gba", "wrong.gba", "b" * 32), ("GBA/noimg.zip", "gba", "noimg.gba", "c" * 32))
+    games = {5: [
+        {"ID": 10, "Title": "Ok Game", "NumAchievements": 5, "Hashes": ["a" * 32]},
+        # same title as the wrong dump, with achievements: a title match must not give it an image
+        {"ID": 11, "Title": "Wrong", "NumAchievements": 5, "Hashes": ["f" * 32]},
+        {"ID": 12, "Title": "No Img", "NumAchievements": 0, "Hashes": ["c" * 32]},
+    ]}
+    details = {
+        10: {"ImageBoxArt": "/Images/000100.png", "ImageIngame": "/Images/000101.png", "ImageTitle": "/Images/000102.png"},
+        12: {"ImageBoxArt": "/Images/000002.png", "ImageIngame": "/Images/000200.png", "ImageTitle": ""},
+    }
+    item = lambda f, label: (f"{GBA}.lpl", {"path": f"{ROOT}/GBA/{f}.zip#{f}.gba", "label": label, "db_name": f"{GBA}.lpl"}, ROOT)  # noqa: E731
+    playlists = [item("ok", "Ok Game (USA)"), item("wrong", "Wrong (USA)"), item("noimg", "No Img (USA)"), (f"{GBA}.lpl", {"path": f"{ROOT}/GBA/gone.zip#gone.gba", "label": "Gone"}, ROOT)]
+    return hashes, playlists, ThumbApi(games, details)
+
+
+def _results(rows):
+    return {(r["label"], r["kind"]): r["result"] for r in rows}
+
+
+def test_plan_fills_only_missing_and_never_by_title():
+    hashes, playlists, api = _thumb_setup()
+    kinds = ra_audit.THUMB_KINDS[:2]
+    rows, files = ra_audit.plan_thumbnails(playlists, hashes, set(), api, kinds)
+    assert _results(rows) == {
+        ("Ok Game (USA)", "boxart"): "created", ("Ok Game (USA)", "snap"): "created",
+        ("Wrong (USA)", "boxart"): "not-recognised", ("Wrong (USA)", "snap"): "not-recognised",
+        ("No Img (USA)", "boxart"): "ra-no-image", ("No Img (USA)", "snap"): "created",
+        ("Gone", "boxart"): "not-hashed", ("Gone", "snap"): "not-hashed",
+    }
+    assert files == {
+        f"{BOX}/Ok Game (USA).png": PNG + b"/Images/000100.png",
+        f"{SNAP}/Ok Game (USA).png": PNG + b"/Images/000101.png",
+        f"{SNAP}/No Img (USA).png": PNG + b"/Images/000200.png",
+    }
+    assert ("game", 11) not in api.calls  # the wrong dump never reaches GetGame
+
+
+def test_plan_keeps_existing_under_any_name_unless_replace():
+    hashes, playlists, api = _thumb_setup()
+    kinds = ra_audit.THUMB_KINDS[:2]
+    # the box art exists under the short label, the snap as a .jpg under the file name
+    existing = {f"{BOX}/Ok Game.png", f"{SNAP}/ok.jpg"}
+    rows, files = ra_audit.plan_thumbnails(playlists[:1], hashes, existing, api, kinds)
+    assert _results(rows) == {("Ok Game (USA)", "boxart"): "kept", ("Ok Game (USA)", "snap"): "kept"}
+    assert files == {} and api.calls == []
+    rows, files = ra_audit.plan_thumbnails(playlists[:1], hashes, existing, api, kinds, replace=True)
+    assert _results(rows) == {("Ok Game (USA)", "boxart"): "replaced", ("Ok Game (USA)", "snap"): "replaced"}
+    # where RetroArch looks first: the same name, as .png (tried before .jpg)
+    assert set(files) == {f"{BOX}/Ok Game.png", f"{SNAP}/ok.png"}
+
+
+def test_plan_titles_only_when_asked():
+    hashes, playlists, api = _thumb_setup()
+    rows, files = ra_audit.plan_thumbnails(playlists[:1], hashes, set(), api, ra_audit.THUMB_KINDS)
+    assert f"{GBA}/Named_Titles/Ok Game (USA).png" in files
+
+
+def _png_opener(calls):
+    def opener(request):
+        calls.append(request.full_url)
+        if "API_GetGameList" in request.full_url:
+            return json.dumps([{"ID": 10, "Title": "Ok Game", "NumAchievements": 5, "Hashes": ["a" * 32]}]).encode()
+        if "API_GetGame.php" in request.full_url:
+            return json.dumps({"Title": "Ok Game", "ImageBoxArt": "/Images/000100.png", "ImageIngame": "/Images/000101.png", "ImageTitle": "/Images/000102.png"}).encode()
+        return PNG + request.full_url.encode()
+
+    return opener
+
+
+def _card_files(tmp_path):
+    hashes, playlists, _ = _thumb_setup()
+    (tmp_path / "h.json").write_text(json.dumps(hashes))
+    pl = tmp_path / "playlists"
+    pl.mkdir()
+    (pl / f"{GBA}.lpl").write_text(json.dumps({"version": "1.5", "base_content_directory": ROOT, "items": [playlists[0][1]]}))
+    return pl
+
+
+def test_thumbnails_command_writes_folder_and_skips_existing(tmp_path, monkeypatch):
+    calls = []
+    real_client = ra_audit.Client
+    monkeypatch.setattr(ra_audit, "Client", lambda u, k: real_client(u, k, _png_opener(calls), sleep=lambda s: None))
+    monkeypatch.setenv("RA_USER", "user")
+    monkeypatch.setenv("RA_API_KEY", "SECRETKEY")
+    pl = _card_files(tmp_path)
+    thumbs = tmp_path / "thumbnails"
+    (thumbs / BOX).mkdir(parents=True)
+    (thumbs / BOX / "Ok Game (USA).png").write_bytes(b"old")
+    args = ["thumbnails", str(tmp_path / "h.json"), "--playlists", str(pl), "--thumbnails", str(thumbs), "--cache", str(tmp_path / "cache")]
+    assert ra_audit.main(args) == 0
+    assert (thumbs / BOX / "Ok Game (USA).png").read_bytes() == b"old"
+    assert (thumbs / SNAP / "Ok Game (USA).png").read_bytes().startswith(ra_audit.PNG_MAGIC)
+    # the image download carries no key; nothing cached carries it
+    media = [c for c in calls if c.startswith(ra_audit.MEDIA_URL)]
+    assert media == [ra_audit.MEDIA_URL + "/Images/000101.png"]
+    for f in (tmp_path / "cache").rglob("*"):
+        if f.is_file():
+            assert b"SECRETKEY" not in f.read_bytes()
+    report = (tmp_path / "thumbnails.csv").read_text(encoding="utf-8")
+    assert "kept" in report and "created" in report and "SECRETKEY" not in report
+    assert ra_audit.main(args + ["--replace"]) == 0
+    assert (thumbs / BOX / "Ok Game (USA).png").read_bytes().startswith(ra_audit.PNG_MAGIC)
+
+
+def test_thumbnails_command_tar_with_existing_list(tmp_path, monkeypatch):
+    import tarfile
+
+    monkeypatch.setattr(ra_audit, "Client", _real)
+    monkeypatch.setenv("RA_USER", "user")
+    monkeypatch.setenv("RA_API_KEY", "KEY")
+    pl = _card_files(tmp_path)
+    existing = tmp_path / "existing.txt"
+    existing.write_text(f"./{BOX}/Ok Game (USA).png\n")
+    tar = tmp_path / "new.tar"
+    assert ra_audit.main(["thumbnails", str(tmp_path / "h.json"), "--playlists", str(pl), "--tar", str(tar), "--existing", str(existing), "--cache", str(tmp_path / "cache")]) == 0
+    with tarfile.open(tar) as t:
+        assert t.getnames() == [f"{SNAP}/Ok Game (USA).png"]
+    assert ra_audit.main(["thumbnails", str(tmp_path / "h.json"), "--playlists", str(pl), "--tar", str(tar)]) == 2  # needs --existing
+
+
+_REAL_CLIENT = ra_audit.Client
+
+
+def _real(u, k):
+    return _REAL_CLIENT(u, k, _png_opener([]), sleep=lambda s: None)
+
+
+def test_media_accepts_only_image_paths_and_png():
+    client = ra_audit.Client("u", "KEY", lambda r: PNG, sleep=lambda s: None)
+    assert client.media("/Images/000100.png") == PNG
+    for bad in ("/Images/../x.png", "https://evil/Images/1.png", "/Images/1.jpg", ""):
+        with pytest.raises(ra_audit.RAError):
+            client.media(bad)
+    with pytest.raises(ra_audit.RAError):
+        ra_audit.Client("u", "KEY", lambda r: b"<html>", sleep=lambda s: None).media("/Images/1.png")
+
+
+# ---- thumbnails: review of #126 ------------------------------------------------------------
+
+
+def _item(f, label, db=f"{GBA}.lpl"):
+    return (f"{GBA}.lpl", {"path": f"{ROOT}/GBA/{f}.zip#{f}.gba", "label": label, "db_name": db}, ROOT)
+
+
+def _dup_setup():
+    hashes = _hashes(("GBA/v10.zip", "gba", "v10.gba", "a" * 32), ("GBA/v11.zip", "gba", "v11.gba", "b" * 32), ("GBA/eu.zip", "gba", "eu.gba", "d" * 32), ("GBA/other.zip", "gba", "other.gba", "e" * 32))
+    games = {5: [
+        {"ID": 10, "Title": "Tetris", "NumAchievements": 5, "Hashes": ["a" * 32, "d" * 32]},
+        {"ID": 20, "Title": "Tetris DX", "NumAchievements": 5, "Hashes": ["e" * 32]},
+    ]}
+    img = {"ImageBoxArt": "/Images/000100.png", "ImageIngame": "/Images/000101.png", "ImageTitle": "/Images/000102.png"}
+    return hashes, ThumbApi(games, {10: img, 20: {**img, "ImageBoxArt": "/Images/000200.png"}})
+
+
+def test_same_label_wrong_dump_is_a_conflict_not_its_image():
+    hashes, api = _dup_setup()
+    playlists = [_item("v10", "Tetris (World)"), _item("v11", "Tetris (World)")]  # v1.1 is a wrong dump
+    rows, files = ra_audit.plan_thumbnails(playlists, hashes, set(), api, ra_audit.THUMB_KINDS[:1])
+    assert [r["result"] for r in rows] == ["name-conflict", "not-recognised"]
+    assert files == {}
+
+
+def test_same_label_same_game_writes_once_and_different_games_conflict():
+    hashes, api = _dup_setup()
+    rows, files = ra_audit.plan_thumbnails([_item("v10", "Tetris (World)"), _item("eu", "Tetris (World)")], hashes, set(), api, ra_audit.THUMB_KINDS[:1])
+    assert [r["result"] for r in rows] == ["created", "same-file"]
+    assert list(files) == [f"{BOX}/Tetris (World).png"]
+    rows, files = ra_audit.plan_thumbnails([_item("v10", "Tetris (World)"), _item("other", "Tetris (World)")], hashes, set(), api, ra_audit.THUMB_KINDS[:1])
+    assert [r["result"] for r in rows] == ["name-conflict", "name-conflict"] and files == {}
+
+
+def test_new_file_never_shadows_what_an_entry_shows_today():
+    hashes, api = _dup_setup()
+    # v11's ROM is "Tetris (USA).gba" and RetroArch shows it "Tetris Classic.png" today (its
+    # short label). It tries its file name first, so a new "Tetris (USA).png" written for
+    # another game labelled "Tetris (USA)" would take over its picture.
+    hashes["entries"][1]["inner"] = "Tetris (USA).gba"
+    keep = (f"{GBA}.lpl", {"path": f"{ROOT}/GBA/v11.zip#Tetris (USA).gba", "label": "Tetris Classic (USA)", "db_name": f"{GBA}.lpl"}, ROOT)
+    other = _item("other", "Tetris (USA)")
+    existing = {f"{BOX}/Tetris Classic.png"}
+    rows, files = ra_audit.plan_thumbnails([keep, other], hashes, existing, api, ra_audit.THUMB_KINDS[:1])
+    assert [r["result"] for r in rows] == ["kept", "name-conflict"] and files == {}
+    # without that entry, the same game gets its file
+    rows, files = ra_audit.plan_thumbnails([other], hashes, existing, api, ra_audit.THUMB_KINDS[:1])
+    assert [r["result"] for r in rows] == ["created"] and list(files) == [f"{BOX}/Tetris (USA).png"]
+
+
+def test_history_and_favorites_playlists_are_skipped(tmp_path):
+    for name in ("content_history.lpl", "content_favorites.lpl", f"{GBA}.lpl"):
+        (tmp_path / name).write_text(json.dumps({"items": [{"path": "/r/a.gba", "label": name}]}))
+    assert [p for p, _, _ in ra_audit.read_playlists(str(tmp_path))] == [f"{GBA}.lpl"]
+
+
+def test_db_name_with_a_path_is_never_followed(tmp_path):
+    hashes, api = _dup_setup()
+    for db in ("../../x.lpl", "a/b.lpl", "..\\x.lpl", "..lpl", ".lpl"):
+        assert ra_audit.thumbnail_system({"db_name": db}, "p.lpl") == "", db
+    rows, files = ra_audit.plan_thumbnails([_item("v10", "Tetris (World)", db="../../x.lpl")], hashes, set(), api, ra_audit.THUMB_KINDS[:1])
+    assert rows[0]["result"] == "invalid" and files == {}
+    with pytest.raises(ValueError):
+        ra_audit.write_thumbnails({"../../x/Named_Boxarts/a.png": PNG}, str(tmp_path / "thumbs"))
+    assert not (tmp_path / "x").exists()

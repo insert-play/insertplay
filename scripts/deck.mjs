@@ -4,7 +4,7 @@
 // Device: `--device <name>` (in any position) or INSERTPLAY_DEVICE; without either, the
 // config "default" (the dev Steam Deck). On a device with "role": "prod" the commands
 // that change the device (deploy, remove, restart, stage-card, setup-access, suspend,
-// ra-audit-delete) require
+// ra-audit-delete, ra-thumbnails --yes) require
 // `--confirm-prod`.
 //
 //   node scripts/deck.mjs check              diagnostics: ssh, Steam (CEF), Decky, deploy access
@@ -31,6 +31,9 @@
 //                                            report in out/ra-audit/<label>/; --dedupe also marks extra copies
 //   node scripts/deck.mjs ra-audit-delete [--label X] [--yes]   removes the ROMs in that unsupported.txt
 //                                            and their playlist entries (dry run without --yes)
+//   node scripts/deck.mjs ra-thumbnails [--label X] [--replace] [--titles] [--yes]   RetroArch thumbnails
+//                                            from RA's images for the games RA recognises by hash; only the
+//                                            missing ones unless --replace (dry run without --yes)
 //
 // Library server (the BeaglePlay), a device with "role": "server" (use --device server):
 //   node scripts/deck.mjs reindex            indexes now (no QUIET_MIN wait), then prints status.json
@@ -485,6 +488,13 @@ function raAudit(cfg, rest) {
   const dir = dirs[0];
   label ??= dir.match(/^\/run\/media\/[^/]+\/([^/]+)/)?.[1] ?? dir.split("/").filter(Boolean).pop();
   const out = join(RA_OUT, label);
+  // one folder per card: "retroarch" and "Retroarch" are the same folder on Windows, and
+  // ra-audit-delete / ra-thumbnails act on the root saved here (#126 review)
+  const saved = existsSync(join(out, "hashes.json")) ? JSON.parse(readFileSync(join(out, "hashes.json"), "utf8")).root : undefined;
+  if (saved && saved !== dir) {
+    console.error(`${out} holds the audit of another folder (${saved}); pass --label <a new name> for ${dir}`);
+    return 1;
+  }
   mkdirSync(out, { recursive: true });
   if (!sendRaTool(cfg)) return 1;
   console.log(`hashing ${dir} on ${cfg.name}...`);
@@ -501,15 +511,8 @@ function raAudit(cfg, rest) {
  *  Dry run unless --yes. */
 function raAuditDelete(cfg, rest) {
   const args = [...rest];
-  let label = takeOption(args, "--label");
-  if (!label) {
-    const labels = existsSync(RA_OUT) ? readdirSync(RA_OUT).filter((d) => existsSync(join(RA_OUT, d, "unsupported.txt"))) : [];
-    if (labels.length !== 1) {
-      console.error(labels.length ? `pass --label (${labels.join(", ")})` : "run ra-audit first");
-      return 1;
-    }
-    label = labels[0];
-  }
+  const label = raLabel(args, "unsupported.txt");
+  if (!label) return 1;
   const out = join(RA_OUT, label);
   const list = join(out, "unsupported.txt");
   if (!existsSync(list)) {
@@ -521,6 +524,76 @@ function raAuditDelete(cfg, rest) {
   if (!sendRaTool(cfg, [list])) return 1;
   const yes = args.includes("--yes") ? " --yes" : "";
   return ssh(cfg, `python3 ${RA_STAGE}/ra_audit.py delete ${RA_STAGE}/unsupported.txt --root ${shq(root)} --playlists ${shq(playlists)}${yes}`).code;
+}
+
+/** The label of the last `ra-audit` (the only folder with that file), or undefined. */
+function raLabel(args, file) {
+  const label = takeOption(args, "--label");
+  if (label) return label;
+  const labels = existsSync(RA_OUT) ? readdirSync(RA_OUT).filter((d) => existsSync(join(RA_OUT, d, file))) : [];
+  if (labels.length !== 1) {
+    console.error(labels.length ? `pass --label (${labels.join(", ")})` : "run ra-audit first");
+    return undefined;
+  }
+  return labels[0];
+}
+
+/** RetroArch thumbnails (box art + in-game, --titles also the title screen) from RA's images,
+ *  for the games RA recognises by hash (#125). The images are downloaded here, where the API
+ *  key is; only a tar of the new PNGs goes to the device. Dry run unless --yes. */
+async function raThumbnails(cfg, rest) {
+  const args = [...rest];
+  const label = raLabel(args, "hashes.json");
+  if (!label) return 1;
+  const out = join(RA_OUT, label);
+  const { root } = JSON.parse(readFileSync(join(out, "hashes.json"), "utf8"));
+  const retroarch = root.replace(/\/roms\/?$/, "");
+  const thumbs = `${retroarch}/thumbnails`;
+  console.log(`card: ${retroarch} (from ${join(out, "hashes.json")})`);
+  // read-only: the folders RetroArch uses must be the default ones next to retroarch.cfg
+  const cfgDirs = ssh(cfg, `grep -E '^(thumbnails_directory|playlist_directory) ' ${shq(`${retroarch}/retroarch.cfg`)}`, { capture: true });
+  const dirs = Object.fromEntries([...cfgDirs.out.matchAll(/^(\w+) = "(.*)"$/gm)].map((m) => [m[1], m[2]]));
+  const isDefault = (key, name) => [`:/${name}`, `${retroarch}/${name}`].includes(dirs[key]);
+  if (cfgDirs.code !== 0 || !isDefault("thumbnails_directory", "thumbnails") || !isDefault("playlist_directory", "playlists")) {
+    console.error(`${retroarch}/retroarch.cfg: thumbnails/playlists are not the default folders (${JSON.stringify(dirs)}); not supported`);
+    return 1;
+  }
+  if (ssh(cfg, `rm -rf ${RA_STAGE} && mkdir -p ${RA_STAGE} && cd ${shq(`${retroarch}/playlists`)} && tar -cf ${RA_STAGE}/playlists.tar --exclude='*.bak' . && { cd ${shq(thumbs)} 2>/dev/null && find . -type f || true; } > ${RA_STAGE}/existing.txt`).code !== 0) return 1;
+  const target = `${cfg.user}@${cfg.host}`;
+  for (const f of ["playlists.tar", "existing.txt"]) {
+    if (run("scp", ["-q", "-o", "BatchMode=yes", `${target}:${RA_STAGE}/${f}`, join(out, f)]).code !== 0) return 1;
+  }
+  const python = localPython();
+  const playlists = join(out, "playlists");
+  const unpack = "import shutil, sys, tarfile; shutil.rmtree(sys.argv[2], ignore_errors=True); t = tarfile.open(sys.argv[1]); t.extractall(sys.argv[2], **({'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}))";
+  if (run(python, ["-c", unpack, join(out, "playlists.tar"), playlists]).code !== 0) return 1;
+  const tar = join(out, "thumbnails-new.tar");
+  const extra = ["--replace", "--titles", "--refresh"].filter((f) => args.includes(f));
+  const made = run(python, ["tools/ra-audit/ra_audit.py", "thumbnails", join(out, "hashes.json"), "--playlists", playlists, "--tar", tar, "--existing", join(out, "existing.txt"), "-o", out, ...extra]);
+  if (made.code !== 0) return made.code;
+  const count = Number(run(python, ["-c", "import sys, tarfile; print(len(tarfile.open(sys.argv[1]).getnames()))", tar], { capture: true }).out);
+  if (!count) {
+    console.log("nothing to send");
+    return 0;
+  }
+  if (!args.includes("--yes")) {
+    console.log(`dry run: ${count} files would go to ${thumbs} (see ${join(out, "thumbnails.csv")}); repeat with --yes to send`);
+    return 0;
+  }
+  const steam = await connect(cfg.host);
+  try {
+    const running = await steam.evaluate("SteamUIStore.RunningApps.map((a) => a.display_name)");
+    if (running.length) {
+      console.error(`not sending: running ${running.join(", ")}`);
+      return 1;
+    }
+  } finally {
+    steam.close();
+  }
+  if (run("scp", ["-q", "-o", "BatchMode=yes", tar, `${target}:${RA_STAGE}/thumbnails-new.tar`]).code !== 0) return 1;
+  const code = ssh(cfg, `mkdir -p ${shq(thumbs)} && tar -C ${shq(thumbs)} --no-same-owner -xf ${RA_STAGE}/thumbnails-new.tar && rm -f ${RA_STAGE}/thumbnails-new.tar`).code;
+  if (code === 0) console.log(`${count} thumbnails written to ${thumbs}`);
+  return code;
 }
 
 /** Writes the plugin zip to the card using the plugin's same
@@ -695,7 +768,9 @@ async function main() {
   const cfg = loadConfig(device);
   // stderr: doesn't get in the way of whoever reads the JSON output of eval/rpc
   console.error(`[${cfg.name} · ${cfg.role} · ${cfg.host}]`);
-  if (cfg.role === "prod" && MUTATING.has(command) && !confirmProd) {
+  // ra-thumbnails only writes with --yes: its dry run is read-only
+  const mutating = MUTATING.has(command) || (command === "ra-thumbnails" && rest.includes("--yes"));
+  if (cfg.role === "prod" && mutating && !confirmProd) {
     console.error(`"${command}" changes the production device "${cfg.name}". Agree with the user and repeat with --confirm-prod.`);
     return 3;
   }
@@ -781,6 +856,8 @@ async function main() {
       return raAudit(cfg, rest);
     case "ra-audit-delete":
       return raAuditDelete(cfg, rest);
+    case "ra-thumbnails":
+      return raThumbnails(cfg, rest);
     case "rpc": {
       if (!rest[0]) throw new Error("usage: deck.mjs rpc <method> [JSON args...]");
       const args = rest.slice(1).map((a) => JSON.parse(a));
@@ -795,7 +872,7 @@ async function main() {
       return 0;
     }
     default:
-      console.error("usage: node scripts/deck.mjs check|eval|ssh|deploy|restart|remove|logs|setup-access|stage-card|screenshot|panel|toasts|rpc|wake|suspend|mount|unmount|ra-audit|ra-audit-delete");
+      console.error("usage: node scripts/deck.mjs check|eval|ssh|deploy|restart|remove|logs|setup-access|stage-card|screenshot|panel|toasts|rpc|wake|suspend|mount|unmount|ra-audit|ra-audit-delete|ra-thumbnails");
       return 2;
   }
 }
