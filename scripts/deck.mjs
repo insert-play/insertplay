@@ -476,7 +476,7 @@ function raAudit(cfg, rest) {
   const prefer = takeOption(args, "--prefer-regions");
   const extra = [...(args.includes("--refresh") ? ["--refresh"] : []), ...(args.includes("--dedupe") ? ["--dedupe"] : []), ...(prefer ? ["--prefer-regions", prefer] : [])];
   const dirArg = args.find((a) => !a.startsWith("--"));
-  const found = ssh(cfg, dirArg ? `cd ${shq(dirArg)} && pwd -P` : `for d in ${RA_DEFAULT_ROMS}; do [ -d "$d" ] && echo "$d"; done`, { capture: true });
+  const found = ssh(cfg, dirArg ? `cd ${shq(dirArg)} && pwd -P` : `for d in ${RA_DEFAULT_ROMS}; do [ -d "$d" ] && echo "$d"; done; true`, { capture: true });
   const dirs = found.out.split("\n").filter(Boolean);
   if (found.code !== 0 || dirs.length !== 1) {
     console.error(dirs.length > 1 ? `more than one RetroArch ROM folder; pass one:\n  ${dirs.join("\n  ")}` : `ROM folder not found: ${dirArg ?? RA_DEFAULT_ROMS}`);

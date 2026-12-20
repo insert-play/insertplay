@@ -86,6 +86,10 @@ def test_system_by_extension_and_folder():
     assert ra_audit.system_for(".bin", ["Genesis"]) == "genesis"
     assert ra_audit.system_for(".bin", ["misc"]) == ""
     assert ra_audit.system_for(".xyz", ["NES"]) == ""
+    # a README.md is not a Mega Drive ROM unless it sits in a Mega Drive folder
+    assert ra_audit.system_for(".md", ["NES"]) == ""
+    assert ra_audit.system_for(".md", []) == ""
+    assert ra_audit.system_for(".md", ["megadrive"]) == "genesis"
 
 
 def test_hash_command_reads_zips_and_skips_non_roms(tmp_path):
@@ -166,6 +170,17 @@ def test_report_files(tmp_path):
     assert totals["ok"] == 1 and totals["unsupported"] == 1
     assert ra_audit.read_list(str(tmp_path / "unsupported.txt")) == ["NES/b|c.zip"]
     assert "b\\|c.zip" in (tmp_path / "report.md").read_text(encoding="utf-8")
+
+
+def test_error_rows_are_commented_out_never_deleted(tmp_path):
+    # PS1 tracks, BIOS files, arcade zips: unknown to the tool, so never in the delete list
+    rows = [
+        {"file": "PSX/Game (Track 1).bin", "system": "", "md5": "", "category": "error", "ra_game": "", "ra_id": "", "achievements": "", "accepted_dumps": "", "note": "unknown system"},
+        {"file": "arcade/sf2.zip", "system": "", "md5": "", "category": "error", "ra_game": "", "ra_id": "", "achievements": "", "accepted_dumps": "", "note": "no ROM inside the zip"},
+    ]
+    ra_audit.write_report(rows, "/roms", str(tmp_path))
+    assert ra_audit.read_list(str(tmp_path / "unsupported.txt")) == []
+    assert "# arcade/sf2.zip\t# error: no ROM inside the zip" in (tmp_path / "unsupported.txt").read_text(encoding="utf-8")
 
 
 def test_cached_api_uses_cache_and_hides_key(tmp_path):

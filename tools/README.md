@@ -103,7 +103,7 @@ python tools/ra-audit/ra_audit.py delete out/ra-audit/mine/unsupported.txt --roo
 | `wrong-dump` | the title matches an RA game with achievements, but not this file | get one of the dumps in the "Dumps RA accepts" column (file name and labels as RA lists them), or remove |
 | `no-achievements` | RA knows the dump, but nobody made achievements yet | keep if you like the game; it may get a set later |
 | `unsupported` | RA has nothing for the title (often translations, hacks or obscure releases) | remove, or look for the game under another name on retroachievements.org |
-| `error` | the file could not be read (broken zip, unknown extension) | check by hand |
+| `error` | the file could not be read (broken zip, unknown extension) | check by hand; commented out in `unsupported.txt`, never deleted unless you uncomment it |
 | `duplicate` | with `--dedupe`: another copy of a game that stays | delete (it is in the list) |
 | `possible-duplicate` | with `--dedupe`: same title as a ROM that stays, not proven by hash | review; it is in the list commented out |
 
@@ -123,4 +123,4 @@ The copy that stays is, in order: the best category (`ok`, `no-achievements`, `w
 
 ### Hash rules
 
-Ported from rcheevos (`rc_hash.c`): whole-file MD5 for Game Boy / Color / Advance, Mega Drive, Master System and Game Gear; NES/FDS without the 16-byte header (`.unh` is headerless, so its whole file is hashed); SNES without a 512-byte copier header; N64 converted to big-endian (`.z64`) first; Nintendo DS hashes header + ARM9 + ARM7 + icon/title. In a `.zip` or `.7z`, the first entry with a ROM extension is hashed, which is what RetroArch loads. `.7z` needs the 7-Zip command line (`7z`, `7zz` or `7za` on the PATH, or `C:\Program Files\7-Zip\7z.exe`); SteamOS ships `/usr/bin/7z`. Without it, each `.7z` is reported as `error`. Systems are chosen by the ROM's extension (`.bin` by the folder name). Other systems (PlayStation, CD-based consoles, arcade) are not supported yet.
+Ported from rcheevos (`rc_hash.c`): whole-file MD5 for Game Boy / Color / Advance, Mega Drive, Master System and Game Gear; NES/FDS without the 16-byte header (`.unh` is headerless, so its whole file is hashed); SNES without a 512-byte copier header; N64 converted to big-endian (`.z64`) first; Nintendo DS hashes header + ARM9 + ARM7 + icon/title. In a `.zip` or `.7z`, the first entry with a ROM extension is hashed, which is what RetroArch loads. `.7z` needs the 7-Zip command line (`7z`, `7zz` or `7za` on the PATH, or `C:\Program Files\7-Zip\7z.exe`); SteamOS ships `/usr/bin/7z`. Without it, each `.7z` is reported as `error`. Systems are chosen by the ROM's extension (`.bin` and `.md` by the folder name, so a `README.md` is not taken for a Mega Drive ROM). Other systems (PlayStation, CD-based consoles, arcade) are not supported yet.

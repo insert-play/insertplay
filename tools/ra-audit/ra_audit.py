@@ -48,13 +48,13 @@ SYSTEMS = {
     "nds": (18, {".nds"}, {"nds", "ds", "nintendo ds"}),
 }
 ROM_EXTS = set().union(*(exts for _, exts, _ in SYSTEMS.values()))
-# extensions shared by several systems: only the folder decides
-AMBIGUOUS_EXTS = {".bin"}
+# extensions shared by several systems (or by other files: README.md): only the folder decides
+AMBIGUOUS_EXTS = {".bin", ".md"}
 SKIP_EXTS = {".sh", ".conf", ".txt", ".lpl", ".cfg", ".srm", ".sav", ".state", ".png", ".jpg", ".xml", ".dat", ".bak", ".json"}
 
 
 def system_for(ext: str, folder_parts) -> str:
-    """By the ROM's extension; the folder only decides ambiguous ones (.bin). "" if unknown."""
+    """By the ROM's extension; the folder only decides ambiguous ones (.bin, .md). "" if unknown."""
     ext = ext.lower()
     if ext not in AMBIGUOUS_EXTS:
         for name, (_, exts, _) in SYSTEMS.items():
@@ -62,7 +62,8 @@ def system_for(ext: str, folder_parts) -> str:
                 return name
     for part in reversed([p.lower() for p in folder_parts]):
         for name, (_, exts, folders) in SYSTEMS.items():
-            if part in folders and (ext in exts or ext in AMBIGUOUS_EXTS):
+            # .bin is a generic dump name in any system's folder; .md only means Mega Drive
+            if part in folders and (ext in exts or ext == ".bin"):
                 return name
     return ""
 
@@ -581,6 +582,9 @@ def write_report(rows, root: str, out_dir: str) -> dict:
             if r["category"] == POSSIBLE_DUPLICATE:
                 # not proven: commented out, remove the leading "# " to delete it
                 f.write(f"# {r['file']}\t# {r['category']} of {r['duplicate_of']}\n")
+            elif r["category"] == ERROR:
+                # unknown system, BIOS, arcade zip...: never deleted without review
+                f.write(f"# {r['file']}\t# {r['category']}: {r.get('note', '')}\n")
             elif r["category"] == DUPLICATE:
                 f.write(f"{r['file']}\t# {r['category']} of {r['duplicate_of']}\n")
             elif r["category"] != OK:
