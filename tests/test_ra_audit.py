@@ -90,6 +90,10 @@ def test_system_by_extension_and_folder():
     assert ra_audit.system_for(".md", ["NES"]) == ""
     assert ra_audit.system_for(".md", []) == ""
     assert ra_audit.system_for(".md", ["megadrive"]) == "genesis"
+    # No-Intro / RetroArch playlist folder names (measured on the 32 GB card: 326 .md in 7z)
+    assert ra_audit.system_for(".md", ["Sega - Mega Drive - Genesis", "A"]) == "genesis"
+    assert ra_audit.system_for(".bin", ["Sega - Mega Drive - Genesis"]) == "genesis"
+    assert ra_audit.system_for(".md", ["Nintendo - Nintendo Entertainment System"]) == ""
 
 
 def test_hash_command_reads_zips_and_skips_non_roms(tmp_path):
@@ -703,3 +707,13 @@ def test_db_name_with_a_path_is_never_followed(tmp_path):
     with pytest.raises(ValueError):
         ra_audit.write_thumbnails({"../../x/Named_Boxarts/a.png": PNG}, str(tmp_path / "thumbs"))
     assert not (tmp_path / "x").exists()
+
+
+def test_media_has_its_own_shorter_spacing():
+    sleeps, now = [], [0.0]
+    client = ra_audit.Client("u", "KEY", lambda r: PNG if "Images" in r.full_url else b"[]", sleep=sleeps.append, clock=lambda: now[0])
+    client.call("API_GetGameList.php", {"i": 1})
+    client.media("/Images/1.png")  # another host: no wait for the API call
+    client.media("/Images/2.png")
+    client.call("API_GetGameList.php", {"i": 1})
+    assert sleeps == [ra_audit.Client.MEDIA_INTERVAL, ra_audit.Client.MIN_INTERVAL]
