@@ -6,7 +6,8 @@ runs on the PC:
 
   hash   <roms dir> -o hashes.json        no network: the RA hash of every ROM (rcheevos rules)
   report hashes.json -o <out dir>         needs RA_USER/RA_API_KEY: classifies each ROM and
-                                          writes report.md, report.csv and unsupported.txt
+         [--dedupe]                       writes report.md, report.csv and unsupported.txt;
+                                          --dedupe also marks extra copies of the same game
   delete unsupported.txt --root <dir>     dry run unless --yes: removes the listed ROMs and
          [--playlists <dir>] [--yes]      their entries in RetroArch's .lpl playlists
 
@@ -322,12 +323,15 @@ class CachedApi:
 # ---------------------------------------------------------------- classification ------------
 
 OK, NO_ACHIEVEMENTS, WRONG_DUMP, UNSUPPORTED, ERROR = "ok", "no-achievements", "wrong-dump", "unsupported", "error"
+DUPLICATE, POSSIBLE_DUPLICATE = "duplicate", "possible-duplicate"
 CATEGORY_TEXT = {
     OK: "RA recognises the dump and the game has achievements",
     NO_ACHIEVEMENTS: "RA recognises the dump, but the game has no achievements yet",
     WRONG_DUMP: "RA has achievements for this game, but not for this dump: get one of the accepted dumps",
     UNSUPPORTED: "RA has nothing for this game",
     ERROR: "could not hash the file",
+    DUPLICATE: "another copy of a game that stays (same file, or same RA game by hash)",
+    POSSIBLE_DUPLICATE: "same title as a ROM that stays, but not proven by hash: review before deleting (commented out in unsupported.txt)",
 }
 
 
@@ -347,6 +351,15 @@ def normalize_title(name: str) -> str:
 def _is_tagged(title: str) -> bool:
     """RA's hacks, homebrew, prototypes and subsets: never the substitute for a retail game."""
     return title.startswith("~") or "[Subset" in title
+
+
+ROMAN = {"ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv", "xvi", "xvii", "xviii", "xix", "xx"}
+
+
+def _sequel_markers(key: str) -> frozenset:
+    """Tokens that tell sequels apart: numbers ('2', 'x2', '64') and roman numerals.
+    'contra' / 'contra 2' / 'contra iii' and 'mega man x' / 'mega man x2' all differ."""
+    return frozenset(t for t in key.split() if t in ROMAN or any(c.isdigit() for c in t))
 
 
 class Index:
@@ -369,8 +382,12 @@ class Index:
             return None
         if key in self.by_title:
             return self.by_title[key]
-        close = difflib.get_close_matches(key, list(self.by_title), n=1, cutoff=0.9)
-        return self.by_title[close[0]] if close else None
+        # a close title is only the same game if no sequel number differs (mega man x2 ~ mega man x: 0.95)
+        markers = _sequel_markers(key)
+        for close in difflib.get_close_matches(key, list(self.by_title), n=3, cutoff=0.9):
+            if _sequel_markers(close) == markers:
+                return self.by_title[close]
+        return None
 
 
 def classify(entries, api: CachedApi):
@@ -378,7 +395,7 @@ def classify(entries, api: CachedApi):
     indexes = {}
     rows = []
     for e in entries:
-        row = {"file": e["file"], "system": e["system"], "md5": e["md5"], "category": "", "ra_game": "", "ra_id": "", "achievements": "", "accepted_dumps": "", "note": e.get("error", "")}
+        row = {"file": e["file"], "system": e["system"], "md5": e["md5"], "category": "", "ra_game": "", "ra_id": "", "achievements": "", "accepted_dumps": "", "note": e.get("error", ""), "duplicate_of": "", "reason": ""}
         if e.get("error") or not e.get("md5"):
             row["category"] = ERROR
             rows.append(row)
@@ -405,6 +422,82 @@ def classify(entries, api: CachedApi):
     return rows
 
 
+# ---------------------------------------------------------------- duplicates ----------------
+
+DEFAULT_REGIONS = "USA,World,Europe,Brazil,Japan"
+CATEGORY_RANK = {OK: 0, NO_ACHIEVEMENTS: 1, WRONG_DUMP: 2, UNSUPPORTED: 3}
+PRERELEASE = re.compile(r"\b(beta|proto|prototype|demo|sample|kiosk|preview)\b", re.IGNORECASE)
+
+
+def _tags(file: str):
+    """'(USA, Europe) (Rev 1) [T-En by X]' -> ['USA, Europe', 'Rev 1', 'T-En by X']."""
+    return re.findall(r"[\(\[]([^\)\]]*)[\)\]]", os.path.basename(file))
+
+
+def _keep_rank(row: dict, prefer) -> tuple:
+    """Lower is better: the copy that stays in a group of duplicates."""
+    tags = _tags(row["file"])
+    regions = {part.strip() for t in tags for part in t.split(",")}
+    english_patch = any(t.startswith("T-En") or t == "En" for t in tags)
+    region = min([prefer.index(r) for r in regions if r in prefer] + ([0] if english_patch else []) + [len(prefer)])
+    prerelease = any(PRERELEASE.search(t) for t in tags)
+    rev = 0
+    for t in tags:
+        m = re.fullmatch(r"Rev ([0-9]+|[A-Z])", t)
+        if m:
+            rev = int(m.group(1)) if m.group(1).isdigit() else ord(m.group(1)) - ord("A") + 1
+    # a final release beats a beta of a preferred region
+    return (CATEGORY_RANK.get(row["category"], 9), prerelease, region, -rev, row["file"])
+
+
+def _recognised(row: dict) -> bool:
+    """RA matched this file by hash: its ra_id is proof, not a guess from the title."""
+    return row["category"] in (OK, NO_ACHIEVEMENTS)
+
+
+def dedupe(rows, prefer_regions: str = DEFAULT_REGIONS):
+    """Marks the extra copies of a game, per system. Certain (`duplicate`): the same MD5, or
+    the same RA game matched by hash. Suspected (`possible-duplicate`): the same normalised
+    title when at least one side is not matched by hash. Sequels never match: titles are
+    compared exactly and keep their numbers. Changes `rows` in place and returns it."""
+    prefer = [r.strip() for r in prefer_regions.split(",") if r.strip()]
+    live = [r for r in rows if r["category"] in CATEGORY_RANK]
+
+    def mark(group, category, reason):
+        group = sorted(group, key=lambda r: _keep_rank(r, prefer))
+        keep = group[0]
+        for r in group[1:]:
+            if r["category"] in CATEGORY_RANK:
+                r.update(category=category, duplicate_of=keep["file"], reason=reason, note=f"same game as {keep['file']}")
+
+    for key, reason in ((lambda r: r["md5"].lower(), "same file (MD5)"), (lambda r: r["ra_id"] if _recognised(r) else "", "same RA game (hash)")):
+        groups = {}
+        for r in live:
+            k = key(r)
+            if k and r["category"] in CATEGORY_RANK:
+                groups.setdefault((r["system"], k), []).append(r)
+        for group in groups.values():
+            if len(group) > 1:
+                mark(group, DUPLICATE, reason)
+
+    groups = {}
+    for r in live:
+        if r["category"] in CATEGORY_RANK:
+            k = normalize_title(os.path.basename(r["file"]))
+            if k:
+                groups.setdefault((r["system"], k), []).append(r)
+    for group in groups.values():
+        group.sort(key=lambda r: _keep_rank(r, prefer))
+        keep = group[0]
+        for r in group[1:]:
+            # two files both matched by hash to different RA games are different games
+            # (e.g. Super Mario Bros. 2 USA and Japan)
+            if _recognised(keep) and _recognised(r):
+                continue
+            r.update(category=POSSIBLE_DUPLICATE, duplicate_of=keep["file"], reason="same title", note=f"same title as {keep['file']}")
+    return rows
+
+
 def _dump_text(d: dict) -> str:
     name = str(d.get("Name") or d.get("MD5") or "")
     labels = ", ".join(str(x) for x in d.get("Labels") or [])
@@ -413,8 +506,9 @@ def _dump_text(d: dict) -> str:
 
 # ---------------------------------------------------------------- report --------------------
 
-CSV_FIELDS = ["file", "system", "category", "ra_game", "ra_id", "achievements", "md5", "accepted_dumps", "note"]
+CSV_FIELDS = ["file", "system", "category", "ra_game", "ra_id", "achievements", "md5", "accepted_dumps", "duplicate_of", "reason", "note"]
 ORDER = [OK, WRONG_DUMP, NO_ACHIEVEMENTS, UNSUPPORTED, ERROR]
+DUPLICATE_ORDER = [DUPLICATE, POSSIBLE_DUPLICATE]
 
 
 def _md_cell(text: str) -> str:
@@ -427,17 +521,22 @@ def write_report(rows, root: str, out_dir: str) -> dict:
         w = csv.DictWriter(f, fieldnames=CSV_FIELDS)
         w.writeheader()
         for r in rows:
-            w.writerow({k: r[k] for k in CSV_FIELDS})
-    unsupported = [r["file"] for r in rows if r["category"] != OK]
+            w.writerow({k: r.get(k, "") for k in CSV_FIELDS})
     with open(os.path.join(out_dir, "unsupported.txt"), "w", encoding="utf-8") as f:
         f.write("# ROMs that are not 'ok' (relative to the ROM folder). Remove a line to keep that file.\n")
         f.write(f"# root: {root}\n")
         for r in rows:
-            if r["category"] != OK:
+            if r["category"] == POSSIBLE_DUPLICATE:
+                # not proven: commented out, remove the leading "# " to delete it
+                f.write(f"# {r['file']}\t# {r['category']} of {r['duplicate_of']}\n")
+            elif r["category"] == DUPLICATE:
+                f.write(f"{r['file']}\t# {r['category']} of {r['duplicate_of']}\n")
+            elif r["category"] != OK:
                 f.write(f"{r['file']}\t# {r['category']}\n")
 
     systems = sorted({r["system"] or "?" for r in rows})
-    totals = {c: sum(1 for r in rows if r["category"] == c) for c in ORDER}
+    order = ORDER + [c for c in DUPLICATE_ORDER if any(r["category"] == c for r in rows)]
+    totals = {c: sum(1 for r in rows if r["category"] == c) for c in order}
     lines = [
         "# RetroAchievements audit",
         "",
@@ -448,12 +547,12 @@ def write_report(rows, root: str, out_dir: str) -> dict:
         "| Category | Meaning | ROMs |",
         "|---|---|---|",
     ]
-    lines += [f"| `{c}` | {CATEGORY_TEXT[c]} | {totals[c]} |" for c in ORDER]
-    lines += ["", "## Per system", "", "| System | " + " | ".join(f"`{c}`" for c in ORDER) + " | Total |", "|---|" + "---|" * (len(ORDER) + 1)]
+    lines += [f"| `{c}` | {CATEGORY_TEXT[c]} | {totals[c]} |" for c in order]
+    lines += ["", "## Per system", "", "| System | " + " | ".join(f"`{c}`" for c in order) + " | Total |", "|---|" + "---|" * (len(order) + 1)]
     for s in systems:
-        counts = [sum(1 for r in rows if (r["system"] or "?") == s and r["category"] == c) for c in ORDER]
+        counts = [sum(1 for r in rows if (r["system"] or "?") == s and r["category"] == c) for c in order]
         lines.append(f"| {s} | " + " | ".join(str(n) for n in counts) + f" | {sum(counts)} |")
-    for c in ORDER:
+    for c in order:
         group = [r for r in rows if r["category"] == c]
         if not group:
             continue
@@ -461,6 +560,9 @@ def write_report(rows, root: str, out_dir: str) -> dict:
         if c == WRONG_DUMP:
             lines += ["| File | RA game | Achievements | Dumps RA accepts |", "|---|---|---|---|"]
             lines += [f"| {_md_cell(r['file'])} | [{_md_cell(r['ra_game'])}](https://retroachievements.org/game/{r['ra_id']}) | {r['achievements']} | {_md_cell(r['accepted_dumps'])} |" for r in group]
+        elif c in DUPLICATE_ORDER:
+            lines += ["| File | Stays | Reason |", "|---|---|---|"]
+            lines += [f"| {_md_cell(r['file'])} | {_md_cell(r['duplicate_of'])} | {_md_cell(r['reason'])} |" for r in group]
         elif c in (OK, NO_ACHIEVEMENTS):
             lines += ["| File | RA game | Achievements |", "|---|---|---|"]
             lines += [f"| {_md_cell(r['file'])} | [{_md_cell(r['ra_game'])}](https://retroachievements.org/game/{r['ra_id']}) | {r['achievements']} |" for r in group]
@@ -487,6 +589,8 @@ def cmd_report(args) -> int:
     except RAError as exc:
         print(f"RetroAchievements API: {exc}", file=sys.stderr)
         return 1
+    if args.dedupe:
+        dedupe(rows, args.prefer_regions)
     totals = write_report(rows, data.get("root", ""), args.output)
     print(f"{len(rows)} ROMs: " + ", ".join(f"{c} {n}" for c, n in totals.items()))
     print(f"report: {os.path.join(args.output, 'report.md')}")
@@ -619,6 +723,8 @@ def main(argv=None) -> int:
     r.add_argument("--env", default=os.path.normpath(os.path.join(here, "..", ".env")))
     r.add_argument("--cache", help="API cache folder (default: <output>/../cache)")
     r.add_argument("--refresh", action="store_true", help="ignore the cache")
+    r.add_argument("--dedupe", action="store_true", help="also mark extra copies of the same game")
+    r.add_argument("--prefer-regions", default=DEFAULT_REGIONS, help=f"which copy stays with --dedupe (default {DEFAULT_REGIONS})")
     d = sub.add_parser("delete", help="remove the listed ROMs (dry run without --yes)")
     d.add_argument("list")
     d.add_argument("--root", required=True)

@@ -89,7 +89,7 @@ node scripts/deck.mjs ra-audit-delete --yes    # removes them (needs --confirm-p
 
 ```bash
 python tools/ra-audit/ra_audit.py hash <roms dir> -o hashes.json
-python tools/ra-audit/ra_audit.py report hashes.json -o out/ra-audit/mine
+python tools/ra-audit/ra_audit.py report hashes.json -o out/ra-audit/mine [--dedupe] [--prefer-regions USA,World,Europe,Brazil,Japan]
 python tools/ra-audit/ra_audit.py delete out/ra-audit/mine/unsupported.txt --root <roms dir> [--playlists <RetroArch playlists dir>] [--yes]
 ```
 
@@ -104,10 +104,22 @@ python tools/ra-audit/ra_audit.py delete out/ra-audit/mine/unsupported.txt --roo
 | `no-achievements` | RA knows the dump, but nobody made achievements yet | keep if you like the game; it may get a set later |
 | `unsupported` | RA has nothing for the title (often translations, hacks or obscure releases) | remove, or look for the game under another name on retroachievements.org |
 | `error` | the file could not be read (broken zip, unknown extension) | check by hand |
+| `duplicate` | with `--dedupe`: another copy of a game that stays | delete (it is in the list) |
+| `possible-duplicate` | with `--dedupe`: same title as a ROM that stays, not proven by hash | review; it is in the list commented out |
 
 The title match for `wrong-dump` is by name (No-Intro tags and `, The` ignored), so a game RA lists under another name lands in `unsupported`: look it up on the site before deleting.
 
 `unsupported.txt` is the delete list: **edit it before deleting** (remove the lines you want to keep, e.g. the `no-achievements` ones). `delete` refuses the whole list if any line is outside the root or missing, rewrites the `.lpl` playlists without the removed entries (keeping a `.lpl.bak`), and never touches saves or states.
+
+### Duplicates (`--dedupe`)
+
+`--dedupe` (on `report`, or `deck.mjs ra-audit --dedupe`) also looks for extra copies of the same game, per system (GB and GBC never mix):
+
+- **`duplicate`**, proven: the same MD5 twice, or two files RA matched **by hash** to the same RA game (RA puts the regions and revisions of a game under one id, and sequels under different ids).
+- **`possible-duplicate`**, only suspected: the same title once the No-Intro tags are removed (`(USA)`, `(Rev 1)`, `[T-En by X]`), when at least one of the files was not matched by hash. It goes to `unsupported.txt` **commented out** (`# ` in front): remove the `# ` to delete it. Measured case: `Super Mario Bros. 2 (Japan)` is The Lost Levels, a different game from the USA one with the same name.
+- Sequels are never duplicates: titles are compared exactly and keep their numbers (`Contra` / `Contra 2` / `Contra III`, `Mega Man X` / `X2`). The same rule keeps the `wrong-dump` title match from linking a sequel to the original.
+
+The copy that stays is, in order: the best category (`ok`, `no-achievements`, `wrong-dump`, `unsupported`); a final release over a beta, prototype or demo; the region earliest in `--prefer-regions` (default `USA,World,Europe,Brazil,Japan`; an English translation `[T-En…]` or `(En)` counts as the first); the highest revision; then the file name. The CSV says which file stays (`duplicate_of`) and why (`reason`).
 
 ### Hash rules
 

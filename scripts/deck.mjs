@@ -26,8 +26,9 @@
 //   node scripts/deck.mjs mount [X] [path] [--ro]   Windows: maps the device's mounted cards
 //                                            (/run/media/deck) as drive X: (default S:) via SSHFS-Win
 //   node scripts/deck.mjs unmount [X]        removes that drive
-//   node scripts/deck.mjs ra-audit [roms dir] [--label X] [--refresh]   which ROMs RetroAchievements
-//                                            recognises: hashes on the device, report in out/ra-audit/<label>/
+//   node scripts/deck.mjs ra-audit [roms dir] [--label X] [--refresh] [--dedupe [--prefer-regions USA,...]]
+//                                            which ROMs RetroAchievements recognises: hashes on the device,
+//                                            report in out/ra-audit/<label>/; --dedupe also marks extra copies
 //   node scripts/deck.mjs ra-audit-delete [--label X] [--yes]   removes the ROMs in that unsupported.txt
 //                                            and their playlist entries (dry run without --yes)
 //
@@ -472,7 +473,8 @@ function sendRaTool(cfg, extra = []) {
 function raAudit(cfg, rest) {
   const args = [...rest];
   let label = takeOption(args, "--label");
-  const refresh = args.includes("--refresh");
+  const prefer = takeOption(args, "--prefer-regions");
+  const extra = [...(args.includes("--refresh") ? ["--refresh"] : []), ...(args.includes("--dedupe") ? ["--dedupe"] : []), ...(prefer ? ["--prefer-regions", prefer] : [])];
   const dirArg = args.find((a) => !a.startsWith("--"));
   const found = ssh(cfg, dirArg ? `cd ${shq(dirArg)} && pwd -P` : `for d in ${RA_DEFAULT_ROMS}; do [ -d "$d" ] && echo "$d"; done`, { capture: true });
   const dirs = found.out.split("\n").filter(Boolean);
@@ -489,7 +491,7 @@ function raAudit(cfg, rest) {
   if (ssh(cfg, `python3 ${RA_STAGE}/ra_audit.py hash ${shq(dir)} -o ${RA_STAGE}/hashes.json`).code !== 0) return 1;
   const target = `${cfg.user}@${cfg.host}`;
   if (run("scp", ["-q", "-o", "BatchMode=yes", `${target}:${RA_STAGE}/hashes.json`, join(out, "hashes.json")]).code !== 0) return 1;
-  const report = ["tools/ra-audit/ra_audit.py", "report", join(out, "hashes.json"), "-o", out, ...(refresh ? ["--refresh"] : [])];
+  const report = ["tools/ra-audit/ra_audit.py", "report", join(out, "hashes.json"), "-o", out, ...extra];
   const code = run(localPython(), report).code;
   if (code === 0) console.log(`review ${join(out, "unsupported.txt")}, then: deck.mjs ra-audit-delete --label ${label}`);
   return code;

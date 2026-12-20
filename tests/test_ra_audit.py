@@ -245,3 +245,97 @@ def test_client_backs_off_on_429():
     client = ra_audit.Client("user", "KEY", opener, sleep=sleeps.append, clock=lambda: 0.0)
     assert client.call("API_GetGameList.php", {"i": 1}) == []
     assert sleeps == [7, 1, 10, 1]  # Retry-After; 1 s spacing; 5 * 2**1; spacing
+
+
+# ---- duplicates (--dedupe) -----------------------------------------------------------------
+
+
+def _row(file, category="unsupported", ra_id="", md5=None, system="nes"):
+    return {"file": file, "system": system, "md5": md5 or ra_audit.hashlib.md5(file.encode()).hexdigest(), "category": category, "ra_game": "", "ra_id": ra_id, "achievements": "", "accepted_dumps": "", "note": "", "duplicate_of": "", "reason": ""}
+
+
+def _cats(rows):
+    return {r["file"]: r["category"] for r in rows}
+
+
+SEQUELS = [
+    "Contra (USA).zip", "Contra 2 (USA).zip", "Contra 3 (USA).zip", "Contra III (Japan).zip",
+    "Mega Man X (USA).zip", "Mega Man X2 (USA).zip", "Mega Man X3 (USA).zip",
+    "Final Fantasy II (USA).zip", "Final Fantasy III (USA).zip",
+    "Street Fighter II (USA).zip", "Super Street Fighter II (USA).zip",
+]
+
+
+@pytest.mark.parametrize("recognised", [False, True])
+def test_dedupe_keeps_sequels(recognised):
+    rows = [_row(f, "ok" if recognised else "unsupported", str(i) if recognised else "") for i, f in enumerate(SEQUELS, 1)]
+    before = _cats(rows)
+    ra_audit.dedupe(rows)
+    assert _cats(rows) == before
+
+
+def test_title_match_does_not_link_a_sequel_to_the_original():
+    index = ra_audit.Index([{"ID": 1, "Title": "Mega Man X", "NumAchievements": 50, "Hashes": []}])
+    assert index.by_name("Mega Man X2 (USA).sfc") is None
+    assert index.by_name("Mega Man X (USA).sfc")["ID"] == 1
+
+
+def test_dedupe_same_ra_game_keeps_best_copy():
+    rows = [_row("NES/SMB3 (USA).zip", "ok", "1"), _row("NES/SMB3 (Europe).zip", "ok", "1"), _row("NES/SMB3 (USA) (Rev 1).zip", "ok", "1")]
+    ra_audit.dedupe(rows)
+    cats = _cats(rows)
+    assert cats["NES/SMB3 (USA) (Rev 1).zip"] == "ok"
+    assert cats["NES/SMB3 (USA).zip"] == cats["NES/SMB3 (Europe).zip"] == "duplicate"
+    assert all(r["duplicate_of"] == "NES/SMB3 (USA) (Rev 1).zip" for r in rows if r["category"] == "duplicate")
+
+
+def test_dedupe_same_md5_in_two_folders():
+    rows = [_row("A/Game (USA).zip", "unsupported", md5="abc"), _row("B/Other Name.zip", "unsupported", md5="ABC")]
+    ra_audit.dedupe(rows)
+    assert sorted(_cats(rows).values()) == ["duplicate", "unsupported"]
+
+
+def test_dedupe_title_only_is_possible_duplicate_and_commented_out(tmp_path):
+    rows = [_row("SNES/Star Fox (USA).zip", "ok", "7"), _row("SNES/Star Fox (USA) (Rev 2).zip", "wrong-dump", "7")]
+    ra_audit.dedupe(rows)
+    assert _cats(rows) == {"SNES/Star Fox (USA).zip": "ok", "SNES/Star Fox (USA) (Rev 2).zip": "possible-duplicate"}
+    ra_audit.write_report(rows, "/roms", str(tmp_path))
+    assert ra_audit.read_list(str(tmp_path / "unsupported.txt")) == []
+    assert "# SNES/Star Fox (USA) (Rev 2).zip\t# possible-duplicate of SNES/Star Fox (USA).zip" in (tmp_path / "unsupported.txt").read_text(encoding="utf-8")
+
+
+def test_dedupe_measured_smb2_case_is_never_certain():
+    # The Lost Levels (Japan) got the USA game's RA id by title: not a proven duplicate
+    rows = [_row("NES/Super Mario Bros. 2 (Japan) (En).zip", "wrong-dump", "1"), _row("NES/Super Mario Bros. 2 (USA) (Rev 1).zip", "ok", "1")]
+    ra_audit.dedupe(rows)
+    assert _cats(rows)["NES/Super Mario Bros. 2 (Japan) (En).zip"] == "possible-duplicate"
+    assert _cats(rows)["NES/Super Mario Bros. 2 (USA) (Rev 1).zip"] == "ok"
+
+
+def test_dedupe_two_hash_matched_games_with_the_same_title_stay():
+    rows = [_row("NES/Super Mario Bros. 2 (Japan).zip", "ok", "1"), _row("NES/Super Mario Bros. 2 (USA).zip", "ok", "2")]
+    ra_audit.dedupe(rows)
+    assert set(_cats(rows).values()) == {"ok"}
+
+
+def test_dedupe_english_translation_beats_japanese():
+    rows = [_row("SNES/Live A Live (Japan).zip", "ok", "5"), _row("SNES/Live A Live (Japan) [T-En by Aeon Genesis].zip", "ok", "5")]
+    ra_audit.dedupe(rows)
+    assert _cats(rows)["SNES/Live A Live (Japan) [T-En by Aeon Genesis].zip"] == "ok"
+    assert _cats(rows)["SNES/Live A Live (Japan).zip"] == "duplicate"
+
+
+def test_dedupe_prefer_regions_and_prerelease():
+    rows = [_row("Game (USA) (Beta).zip", "ok", "3"), _row("Game (Europe).zip", "ok", "3"), _row("Game (Japan).zip", "ok", "3")]
+    ra_audit.dedupe(rows)
+    assert _cats(rows)["Game (Europe).zip"] == "ok"
+    rows = [_row("Game (USA).zip", "ok", "3"), _row("Game (Japan).zip", "ok", "3")]
+    ra_audit.dedupe(rows, "Japan,USA")
+    assert _cats(rows)["Game (Japan).zip"] == "ok"
+
+
+def test_dedupe_ignores_other_systems_and_errors():
+    rows = [_row("GB/Tetris (World).zip", "ok", "1", system="gb"), _row("GBC/Tetris (World).zip", "ok", "1", system="gbc"), _row("NES/Tetris (USA).zip", "error"), _row("NES/Tetris (Europe).zip", "error")]
+    before = _cats(rows)
+    ra_audit.dedupe(rows)
+    assert _cats(rows) == before
