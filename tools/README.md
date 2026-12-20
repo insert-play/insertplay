@@ -121,6 +121,30 @@ The title match for `wrong-dump` is by name (No-Intro tags and `, The` ignored),
 
 The copy that stays is, in order: the best category (`ok`, `no-achievements`, `wrong-dump`, `unsupported`); a final release over a beta, prototype or demo; the region earliest in `--prefer-regions` (default `USA,World,Europe,Brazil,Japan`; an English translation `[T-En…]` or `(En)` counts as the first); the highest revision; then the file name. The CSV says which file stays (`duplicate_of`) and why (`reason`).
 
+### Thumbnails from RA's images
+
+RetroArch finds a game's thumbnail by its **name** in the playlist and downloads it from libretro-thumbnails, so a game whose name doesn't match that server has no picture. `ra-thumbnails` fills those gaps with RetroAchievements' images (box art → `Named_Boxarts`, in-game screenshot → `Named_Snaps`, title screen → `Named_Titles` with `--titles`), linking each playlist entry to the RA game **by the ROM's hash**:
+
+```powershell
+node scripts/deck.mjs ra-thumbnails --label retroarch            # dry run: what would be created
+node scripts/deck.mjs ra-thumbnails --label retroarch --yes      # sends them (needs --confirm-prod on the Machine)
+```
+
+It uses the `hashes.json` of the last `ra-audit` of that card (run `ra-audit` again if ROMs changed), reads the playlists and the list of existing thumbnails from the device, downloads the images **on the PC** (the key never goes to the device; the images come from `media.retroachievements.org` without it) and sends only the new PNGs, as one tar unpacked into `<RetroArch>/thumbnails/`. It refuses to send while a game is running.
+
+- **Only games RA recognises by hash** (`ok` and `no-achievements`). A `wrong-dump` never gets an image: its link to RA is by title and can point to another game (Super Mario Bros. 2 Japan vs USA).
+- **Only what's missing**, unless `--replace`. A thumbnail counts as existing under any name RetroArch would show for the entry, so an existing picture is never shadowed.
+- **Names follow RetroArch** (`gfx/gfx_thumbnail_path.c`): folder = the entry's `db_name` without `.lpl`; file = the label with `&*/:`` ` ``"<>?\|` replaced by `_`, plus `.png`. RetroArch tries the content file name, then the label, then the label up to ` (`. `--replace` writes over the one it actually shows.
+- RA's box art is smaller than libretro's (about 230×320): a little soft on a large TV. Games without an image on RA (RA's generic `/Images/000002.png`) are listed as `ra-no-image`.
+- Report: `out/ra-audit/<label>/thumbnails.csv`, one row per entry and kind: `created`, `replaced`, `kept`, `ra-no-image`, `not-recognised` (RA doesn't know the dump) or `not-hashed` (the ROM is not in `hashes.json`).
+- Cost: one `API_GetGame` call per game that needs an image (1 s apart, cached 7 days in `out/ra-audit/cache/`) plus its images (cached in `cache/media/`). Measured on the 8 GB card (1,030 entries): 73 without box art and 75 without a screenshot; RA recognised 42 and 46 of them by hash, 88 PNGs, 6.5 MB.
+
+Without `deck.mjs`, on a local RetroArch:
+
+```bash
+python tools/ra-audit/ra_audit.py thumbnails hashes.json --playlists <RetroArch>/playlists --thumbnails <RetroArch>/thumbnails [--replace] [--titles]
+```
+
 ### Hash rules
 
 Ported from rcheevos (`rc_hash.c`): whole-file MD5 for Game Boy / Color / Advance, Mega Drive, Master System and Game Gear; NES/FDS without the 16-byte header (`.unh` is headerless, so its whole file is hashed); SNES without a 512-byte copier header; N64 converted to big-endian (`.z64`) first; Nintendo DS hashes header + ARM9 + ARM7 + icon/title. In a `.zip` or `.7z`, the first entry with a ROM extension is hashed, which is what RetroArch loads. `.7z` needs the 7-Zip command line (`7z`, `7zz` or `7za` on the PATH, or `C:\Program Files\7-Zip\7z.exe`); SteamOS ships `/usr/bin/7z`. Without it, each `.7z` is reported as `error`. Systems are chosen by the ROM's extension (`.bin` and `.md` by the folder name, so a `README.md` is not taken for a Mega Drive ROM). Other systems (PlayStation, CD-based consoles, arcade) are not supported yet.

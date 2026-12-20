@@ -10,6 +10,10 @@ runs on the PC:
                                           --dedupe also marks extra copies of the same game
   delete unsupported.txt --root <dir>     dry run unless --yes: removes the listed ROMs and
          [--playlists <dir>] [--yes]      their entries in RetroArch's .lpl playlists
+  thumbnails hashes.json --playlists <dir> needs the key: RetroArch thumbnails (box art, in-game
+         --thumbnails <dir> | --tar <file> --existing <list>   and with --titles the title
+         [--replace] [--titles]           screen) from RA's images, for the games RA
+                                          recognises by hash; only the missing ones unless --replace
 
 Standard library only (Python 3.9+): it runs on SteamOS's python3 as is. It does not import
 the plugin and is not shipped in the release zip. See tools/README.md.
@@ -20,6 +24,7 @@ import difflib
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import ssl
@@ -266,6 +271,9 @@ def cmd_hash(args) -> int:
 # ---------------------------------------------------------------- RA web API ----------------
 
 API_URL = "https://retroachievements.org/API/"
+MEDIA_URL = "https://media.retroachievements.org"
+MEDIA_PATH = re.compile(r"/Images/[0-9]+\.png")
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 TIMEOUT_SECONDS = 60
 CACHE_DAYS = 7
 
@@ -290,6 +298,12 @@ def load_env(path: str) -> dict:
     return env
 
 
+def _credentials(env_path: str):
+    """(RA_USER, RA_API_KEY) from tools/.env, the environment winning."""
+    env = {**load_env(env_path), **{k: v for k, v in os.environ.items() if k in ("RA_USER", "RA_API_KEY")}}
+    return env.get("RA_USER", ""), env.get("RA_API_KEY", "")
+
+
 def _ssl_context():
     try:
         import certifi  # noqa: PLC0415
@@ -311,6 +325,24 @@ class Client:
         self.sleep, self.clock, self.last = sleep, clock, None
 
     def call(self, endpoint: str, params: dict):
+        query = urllib.parse.urlencode({**params, "y": self.key})
+        body = self._get(endpoint, f"{API_URL}{endpoint}?{query}")
+        try:
+            return json.loads(body)
+        except ValueError:
+            raise RAError(f"{endpoint}: response is not JSON") from None
+
+    def media(self, path: str) -> bytes:
+        """A PNG from RA's media server (no key). Only /Images/<n>.png paths are fetched."""
+        if not MEDIA_PATH.fullmatch(path or ""):
+            raise RAError(f"unexpected image path: {path!r}")
+        body = self._get(path, MEDIA_URL + path)
+        if not body.startswith(PNG_MAGIC):
+            raise RAError(f"{path}: not a PNG")
+        return body
+
+    def _get(self, name: str, url: str) -> bytes:
+        """Spaced out, with back-off on 429. `name` goes in errors, never the URL (it has the key)."""
         for attempt in range(self.RETRIES):
             if self.last is not None:
                 wait = self.MIN_INTERVAL - (self.clock() - self.last)
@@ -318,32 +350,27 @@ class Client:
                     self.sleep(wait)
             self.last = self.clock()
             try:
-                return self._call(endpoint, params)
+                return self._fetch(name, url)
             except urllib.error.HTTPError as exc:
                 if exc.code != 429 or attempt == self.RETRIES - 1:
-                    raise RAError(f"{endpoint}: HTTP {exc.code}" + (" (check RA_USER/RA_API_KEY)" if exc.code in (401, 403) else "")) from None
+                    raise RAError(f"{name}: HTTP {exc.code}" + (" (check RA_USER/RA_API_KEY)" if exc.code in (401, 403) else "")) from None
                 try:
                     delay = float((exc.headers or {}).get("Retry-After") or 0)
                 except ValueError:
                     delay = 0
                 self.sleep(max(delay, 5 * 2**attempt))
 
-    def _call(self, endpoint: str, params: dict):
-        query = urllib.parse.urlencode({**params, "y": self.key})
-        request = urllib.request.Request(f"{API_URL}{endpoint}?{query}", headers={"User-Agent": "InsertPlay-ra-audit/1.0"})
+    def _fetch(self, name: str, url: str) -> bytes:
+        request = urllib.request.Request(url, headers={"User-Agent": "InsertPlay-ra-audit/1.0"})
         try:
             if self.opener:
-                body = self.opener(request)
-            else:
-                with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=_ssl_context()) as response:
-                    body = response.read()
-            return json.loads(body)
+                return self.opener(request)
+            with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=_ssl_context()) as response:
+                return response.read()
         except urllib.error.HTTPError:
-            raise  # call() decides: retry on 429, RAError otherwise
+            raise  # _get() decides: retry on 429, RAError otherwise
         except (urllib.error.URLError, OSError) as exc:
-            raise RAError(f"{endpoint}: {type(exc).__name__}: {getattr(exc, 'reason', exc)}") from None
-        except ValueError:
-            raise RAError(f"{endpoint}: response is not JSON") from None
+            raise RAError(f"{name}: {type(exc).__name__}: {getattr(exc, 'reason', exc)}") from None
 
 
 class CachedApi:
@@ -371,6 +398,27 @@ class CachedApi:
         data = self._cached(f"hashes-{game_id}.json", lambda: self.client.call("API_GetGameHashes.php", {"i": game_id}))
         results = data.get("Results") if isinstance(data, dict) else None
         return results if isinstance(results, list) else []
+
+    def game(self, game_id: int) -> dict:
+        data = self._cached(f"game-{game_id}.json", lambda: self.client.call("API_GetGame.php", {"i": game_id}))
+        if not isinstance(data, dict):
+            raise RAError(f"unexpected game data for {game_id}")
+        return data
+
+    def image(self, path: str) -> bytes:
+        """Cached forever: an /Images/<n>.png path never changes content on RA."""
+        if not MEDIA_PATH.fullmatch(path or ""):
+            raise RAError(f"unexpected image path: {path!r}")
+        cached = os.path.join(self.folder, "media", path.rsplit("/", 1)[1])
+        if os.path.exists(cached):
+            with open(cached, "rb") as f:
+                return f.read()
+        data = self.client.media(path)
+        os.makedirs(os.path.dirname(cached), exist_ok=True)
+        with open(cached + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(cached + ".tmp", cached)
+        return data
 
 
 # ---------------------------------------------------------------- classification ------------
@@ -633,8 +681,7 @@ def write_report(rows, root: str, out_dir: str) -> dict:
 def cmd_report(args) -> int:
     with open(args.hashes, encoding="utf-8") as f:
         data = json.load(f)
-    env = {**load_env(args.env), **{k: v for k, v in os.environ.items() if k in ("RA_USER", "RA_API_KEY")}}
-    user, key = env.get("RA_USER", ""), env.get("RA_API_KEY", "")
+    user, key = _credentials(args.env)
     if not user or not key:
         print(f"RA_USER and RA_API_KEY are missing: set them in {args.env} (see tools/.env.example)", file=sys.stderr)
         return 2
@@ -749,6 +796,218 @@ def cmd_delete(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- thumbnails ----------------
+# RetroArch looks a thumbnail up by name (gfx/gfx_thumbnail_path.c, the build on the cards,
+# cf30bc29): <thumbnails>/<db_name without .lpl>/<Named_*>/<name>.png, trying the content file
+# name, then the playlist label, then the label cut at " (", each as .png and then (with
+# playlist_allow_non_png) the other image extensions. Names have &*/:`"<>?\| replaced by _.
+
+THUMB_KINDS = [("boxart", "ImageBoxArt", "Named_Boxarts"), ("snap", "ImageIngame", "Named_Snaps"), ("title", "ImageTitle", "Named_Titles")]
+THUMB_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".tga")
+# RA's generic pictures when a game has no image of that kind (measured 2026-12-20)
+RA_NO_IMAGE = {"/Images/000001.png", "/Images/000002.png"}
+THUMB_SCRUB = re.compile(r'[&*/:`"<>?\\|]')
+ARCHIVE_DELIM = re.compile(r"\.(zip|7z|apk)#", re.IGNORECASE)
+CREATED, REPLACED, KEPT, NO_IMAGE, NOT_RECOGNISED, NOT_HASHED = "created", "replaced", "kept", "ra-no-image", "not-recognised", "not-hashed"
+THUMB_FIELDS = ["playlist", "label", "system", "kind", "result", "ra_id", "ra_game", "target", "note"]
+
+
+def thumbnail_name(text: str) -> str:
+    return THUMB_SCRUB.sub("_", text)
+
+
+def _split_archive(path: str):
+    """'/x/a.zip#b.gba' -> ('/x/a.zip', 'b.gba'); a plain file -> (path, '')."""
+    m = ARCHIVE_DELIM.search(path)
+    return (path[: m.end() - 1], path[m.end() :]) if m else (path, "")
+
+
+def thumbnail_names(item: dict):
+    """The names RetroArch tries, in its order, without extension: file name, label, short label."""
+    path = str(item.get("path") or "").replace("\\", "/")
+    file, inner = _split_archive(path)
+    base = inner or file.rsplit("/", 1)[-1]  # RetroArch's path_basename: the part after '#'
+    if "." in base.rsplit("/", 1)[-1]:
+        base = base[: base.rfind(".")]
+    label = str(item.get("label") or "") or base
+    full, named = thumbnail_name(base), thumbnail_name(label)
+    cut = label.find(" (")
+    short = thumbnail_name(label[:cut]) if cut > 0 else ""
+    names = []
+    for n in (full, named, short):
+        if n and n not in names:
+            names.append(n)
+    return names, named
+
+
+def thumbnail_system(item: dict, playlist_file: str) -> str:
+    """The folder under thumbnails/: the entry's db_name, else the playlist's, without .lpl."""
+    db = str(item.get("db_name") or "") or playlist_file
+    if db.startswith("MAME"):
+        return "MAME"
+    db = db.split("|", 1)[0]
+    return db[: -len(".lpl")] if db.lower().endswith(".lpl") else db
+
+
+def read_playlists(folder: str):
+    """[(playlist file, item, base_content_directory)] of every .lpl (JSON format) in folder."""
+    out = []
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith(".lpl"):
+            continue
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue  # old text-format playlists
+        items = data.get("items") if isinstance(data, dict) else None
+        base = str(data.get("base_content_directory") or "") if isinstance(data, dict) else ""
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict) and item.get("path"):
+                out.append((name, item, base))
+    return out
+
+
+def link_entry(item: dict, base: str, root: str, by_file: dict):
+    """The hashes.json entry of a playlist item, or None. Paths are the device's (POSIX),
+    compared as text: never resolved on this machine."""
+    file, inner = _split_archive(str(item.get("path") or "").replace("\\", "/"))
+    if not file.startswith("/") and not re.match(r"^[A-Za-z]:/", file):
+        file = f"{base.replace(chr(92), '/').rstrip('/')}/{file}"
+    file = posixpath.normpath(file)
+    root = posixpath.normpath(root.replace("\\", "/"))
+    if not file.startswith(root + "/"):
+        return None
+    entry = by_file.get(file[len(root) + 1 :])
+    if entry is None or (inner and entry.get("inner") and entry["inner"] != inner):
+        return None
+    return entry
+
+
+def _existing_from_dir(folder: str):
+    found = set()
+    for dirpath, _, filenames in os.walk(folder):
+        for name in filenames:
+            found.add(os.path.relpath(os.path.join(dirpath, name), folder).replace(os.sep, "/"))
+    return found
+
+
+def _existing_from_list(path: str):
+    with open(path, encoding="utf-8") as f:
+        return {line.strip().removeprefix("./") for line in f if line.strip()}
+
+
+def plan_thumbnails(playlists, hashes: dict, existing, api: CachedApi, kinds, replace: bool = False):
+    """(rows, files): one report row per playlist item and kind, and {relative path: PNG bytes}
+    to write. Only games RA recognises by hash get an image; a title match never does."""
+    by_file = {e["file"]: e for e in hashes.get("entries", [])}
+    root = str(hashes.get("root") or "")
+    indexes, rows, files = {}, [], {}
+    for playlist, item, base in playlists:
+        system = thumbnail_system(item, playlist)
+        names, write_name = thumbnail_names(item)
+        entry = link_entry(item, base, root, by_file)
+        game = None
+        game_note = ""
+        for kind, field, folder in kinds:
+            row = {"playlist": playlist, "label": item.get("label") or "", "system": system, "kind": kind, "result": "", "ra_id": "", "ra_game": "", "target": "", "note": ""}
+            rows.append(row)
+            present = next((f"{system}/{folder}/{n}{ext}" for n in names for ext in THUMB_EXTS if f"{system}/{folder}/{n}{ext}" in existing), "")
+            if present and not replace:
+                row.update(result=KEPT, target=present)
+                continue
+            if entry is None:
+                row.update(result=NOT_HASHED, note="the ROM is not in hashes.json (run ra-audit again?)")
+                continue
+            if entry.get("error") or not entry.get("md5"):
+                row.update(result=NOT_RECOGNISED, note=entry.get("error") or "no hash")
+                continue
+            if game is None and not game_note:
+                console_id = SYSTEMS[entry["system"]][0]
+                if console_id not in indexes:
+                    indexes[console_id] = Index(api.game_list(console_id))
+                match = indexes[console_id].by_hash.get(entry["md5"].lower())
+                if match:
+                    game = {"ID": match.get("ID"), "Title": match.get("Title"), **api.game(int(match["ID"]))}
+                else:
+                    game_note = "RA does not know this dump (wrong-dump or unsupported)"
+            if game is None:
+                row.update(result=NOT_RECOGNISED, note=game_note)
+                continue
+            row.update(ra_id=str(game.get("ID") or ""), ra_game=str(game.get("Title") or ""))
+            image = str(game.get(field) or "")
+            if not image or image in RA_NO_IMAGE:
+                row.update(result=NO_IMAGE, target=present)
+                continue
+            # a replacement goes where RetroArch looks first; .png wins over another extension
+            target = (os.path.splitext(present)[0] + ".png") if present else f"{system}/{folder}/{write_name}.png"
+            files[target] = api.image(image)
+            row.update(result=REPLACED if present else CREATED, target=target)
+    return rows, files
+
+
+def write_thumbnails(files: dict, folder: str = "", tar_path: str = "") -> None:
+    """Into a thumbnails folder, or into a tar (names stay exactly as RetroArch wants them,
+    whatever this machine's file system allows) to unpack on the device."""
+    if tar_path:
+        import io  # noqa: PLC0415
+        import tarfile  # noqa: PLC0415
+
+        os.makedirs(os.path.dirname(os.path.abspath(tar_path)), exist_ok=True)
+        with tarfile.open(tar_path, "w", format=tarfile.PAX_FORMAT) as tar:
+            for rel in sorted(files):
+                info = tarfile.TarInfo(rel)
+                info.size, info.mode, info.mtime = len(files[rel]), 0o644, int(time.time())
+                tar.addfile(info, io.BytesIO(files[rel]))
+        return
+    for rel, data in sorted(files.items()):
+        path = os.path.join(folder, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(path + ".tmp", path)
+
+
+def cmd_thumbnails(args) -> int:
+    if bool(args.thumbnails) == bool(args.tar):
+        print("give either --thumbnails <dir> (write there) or --tar <file> with --existing <list>", file=sys.stderr)
+        return 2
+    if args.tar and not args.existing:
+        print("--tar needs --existing (the files already in the device's thumbnails folder)", file=sys.stderr)
+        return 2
+    with open(args.hashes, encoding="utf-8") as f:
+        hashes = json.load(f)
+    user, key = _credentials(args.env)
+    if not user or not key:
+        print(f"RA_USER and RA_API_KEY are missing: set them in {args.env} (see tools/.env.example)", file=sys.stderr)
+        return 2
+    out = args.output or os.path.dirname(os.path.abspath(args.hashes))
+    cache = args.cache or os.path.join(os.path.dirname(os.path.abspath(out)), "cache")
+    api = CachedApi(Client(user, key), cache, refresh=args.refresh)
+    existing = _existing_from_list(args.existing) if args.existing else _existing_from_dir(args.thumbnails)
+    kinds = [k for k in THUMB_KINDS if k[0] != "title" or args.titles]
+    try:
+        rows, files = plan_thumbnails(read_playlists(args.playlists), hashes, existing, api, kinds, args.replace)
+    except RAError as exc:
+        print(f"RetroAchievements API: {exc}", file=sys.stderr)
+        return 1
+    write_thumbnails(files, args.thumbnails, args.tar)
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "thumbnails.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=THUMB_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    results = [CREATED, REPLACED, KEPT, NO_IMAGE, NOT_RECOGNISED, NOT_HASHED]
+    for kind, _, folder in kinds:
+        counts = {r: sum(1 for row in rows if row["kind"] == kind and row["result"] == r) for r in results}
+        print(f"{folder}: " + ", ".join(f"{r} {n}" for r, n in counts.items() if n))
+    no_image = sorted({f"{r['label']} ({r['kind']})" for r in rows if r["result"] == NO_IMAGE})
+    if no_image:
+        print("RA has no image for: " + "; ".join(no_image))
+    print(f"{len(files)} files -> {args.tar or args.thumbnails}; report: {os.path.join(out, 'thumbnails.csv')}")
+    return 0
+
+
 # ---------------------------------------------------------------- misc ----------------------
 
 
@@ -786,8 +1045,20 @@ def main(argv=None) -> int:
     d.add_argument("--root", required=True)
     d.add_argument("--playlists", help="RetroArch playlists folder to prune")
     d.add_argument("--yes", action="store_true")
+    t = sub.add_parser("thumbnails", help="RetroArch thumbnails from RA's images (by hash)")
+    t.add_argument("hashes")
+    t.add_argument("--playlists", required=True, help="RetroArch playlists folder (.lpl)")
+    t.add_argument("--thumbnails", help="RetroArch thumbnails folder: what exists is read and the new files written there")
+    t.add_argument("--tar", help="write the new files into this tar instead (to unpack in the device's thumbnails folder)")
+    t.add_argument("--existing", help="files already in the thumbnails folder, one relative path per line (find output)")
+    t.add_argument("--replace", action="store_true", help="also replace thumbnails that exist")
+    t.add_argument("--titles", action="store_true", help="also the title screen (Named_Titles)")
+    t.add_argument("-o", "--output", help="folder for thumbnails.csv (default: the hashes.json folder)")
+    t.add_argument("--env", default=os.path.normpath(os.path.join(here, "..", ".env")))
+    t.add_argument("--cache", help="API cache folder (default: <output>/../cache)")
+    t.add_argument("--refresh", action="store_true", help="ignore the cache of RA's lists")
     args = p.parse_args(argv)
-    return {"hash": cmd_hash, "report": cmd_report, "delete": cmd_delete}[args.command](args)
+    return {"hash": cmd_hash, "report": cmd_report, "delete": cmd_delete, "thumbnails": cmd_thumbnails}[args.command](args)
 
 
 if __name__ == "__main__":
