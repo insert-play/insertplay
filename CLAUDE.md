@@ -48,6 +48,7 @@ All commands run from the repository root, on Windows or WSL. Use `node scripts/
 | `wake` | Wake-on-LAN magic packet, then waits for SSH. Works on the Machine (`s2idle`) only; **not on the Deck** (S3: ask the user to press the power button). The PC must be on the devices' subnet. |
 | `suspend` | Suspends through Steam, to test `wake`. Refuses with a game running, and on the Deck (S3) unless `--deep-ok`: only with the user at the bench. |
 | `mount [X] [path] [--ro]` / `unmount [X]` | Windows: maps `/run/media/deck` (the mounted cards) as drive `X:` (default `S:`) via SSHFS-Win, for the user to copy saves or files in Explorer. Read-only on `machine`. The drive stays up after the command returns; `unmount` when done. |
+| `ra-audit [dir] [--label X] [--dedupe]` / `ra-audit-delete [--yes]` | Which ROMs of a card RetroAchievements recognises (hash on the device, report in `out/ra-audit/<label>/`; needs `RA_USER`/`RA_API_KEY` in `tools/.env`). `--dedupe` also marks extra copies of the same game. `ra-audit-delete` is a dry run without `--yes`; delete only after the user reviewed `unsupported.txt`. See [tools/README.md](tools/README.md). |
 
 Others:
 - `node scripts/spike.mjs`: confirms the Steam API calls (see [docs/steam-api-notes.md](docs/steam-api-notes.md)). Run it after a Steam update or when using a new call.

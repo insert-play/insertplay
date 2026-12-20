@@ -58,3 +58,69 @@ Exercised end to end: `mount`, `status` and `unmount` on a btrfs SSD (read-only)
 - **If a disk shows I/O retries, try a USB port of the CPU's controller** (usually the rear ones) instead of a chipset port.
 - **Several disks**: change the serial in `.env`; the script refuses anything that is not a USB disk or that holds Windows.
 - **Known bug**: `unmount` can print "Safe to unplug" even when detaching failed. Run `status` and check the disk is gone before pulling the cable.
+
+## ra-audit/ra_audit.py: which ROMs RetroAchievements recognises
+
+RetroAchievements (RA) identifies a game by a hash of the ROM file, not by its name: a ROM whose dump RA does not know gets no achievements, even if the game has them. This tool lists, for a ROM folder, which ROMs RA recognises and which don't, and can then remove the ones you don't want. It is meant to be run again whenever the ROM collection changes.
+
+Standard library only (plus the `7z` command for `.7z` files); the hashing step also runs on SteamOS's `python3`. It does not touch the plugin.
+
+### Setup
+
+Put your RA user and Web API key (retroachievements.org > Settings > Keys) in `tools/.env`:
+
+```
+RA_USER=YourUser
+RA_API_KEY=...
+```
+
+### On a Deck/Machine card (the usual way)
+
+```powershell
+node scripts/deck.mjs ra-audit                 # finds /run/media/deck/*/steamapps/common/RetroArch/roms
+node scripts/deck.mjs ra-audit "/run/media/deck/<card>/roms" --label mycard   # another folder
+node scripts/deck.mjs ra-audit-delete          # dry run: what would be removed
+node scripts/deck.mjs ra-audit-delete --yes    # removes them (needs --confirm-prod on the Machine)
+```
+
+`ra-audit` sends the script to the device, hashes there (about 8 minutes for 1,100 zipped ROMs on an SD card; nothing goes over Wi-Fi but the hashes), brings `hashes.json` back and writes the report in `out/ra-audit/<label>/` (label = card label by default). It changes nothing on the device. `--refresh` ignores the 7-day cache of RA's lists (`out/ra-audit/cache/`).
+
+### Anywhere else
+
+```bash
+python tools/ra-audit/ra_audit.py hash <roms dir> -o hashes.json
+python tools/ra-audit/ra_audit.py report hashes.json -o out/ra-audit/mine [--dedupe] [--prefer-regions USA,World,Europe,Brazil,Japan]
+python tools/ra-audit/ra_audit.py delete out/ra-audit/mine/unsupported.txt --root <roms dir> [--playlists <RetroArch playlists dir>] [--yes]
+```
+
+### Report
+
+`report.md` (summary per system and one table per category), `report.csv` (one row per ROM) and `unsupported.txt` (everything that is not `ok`). Categories:
+
+| Category | Meaning | What to do |
+|---|---|---|
+| `ok` | RA recognises the dump and the game has achievements | keep |
+| `wrong-dump` | the title matches an RA game with achievements, but not this file | get one of the dumps in the "Dumps RA accepts" column (file name and labels as RA lists them), or remove |
+| `no-achievements` | RA knows the dump, but nobody made achievements yet | keep if you like the game; it may get a set later |
+| `unsupported` | RA has nothing for the title (often translations, hacks or obscure releases) | remove, or look for the game under another name on retroachievements.org |
+| `error` | the file could not be read (broken zip, unknown extension) | check by hand; commented out in `unsupported.txt`, never deleted unless you uncomment it |
+| `duplicate` | with `--dedupe`: another copy of a game that stays | delete (it is in the list) |
+| `possible-duplicate` | with `--dedupe`: same title as a ROM that stays, not proven by hash | review; it is in the list commented out |
+
+The title match for `wrong-dump` is by name (No-Intro tags and `, The` ignored), so a game RA lists under another name lands in `unsupported`: look it up on the site before deleting.
+
+`unsupported.txt` is the delete list: **edit it before deleting** (remove the lines you want to keep, e.g. the `no-achievements` ones). `delete` refuses the whole list if any line is outside the root or missing, rewrites the `.lpl` playlists without the removed entries (keeping a `.lpl.bak`), and never touches saves or states.
+
+### Duplicates (`--dedupe`)
+
+`--dedupe` (on `report`, or `deck.mjs ra-audit --dedupe`) also looks for extra copies of the same game, per system (GB and GBC never mix):
+
+- **`duplicate`**, proven: the same MD5 twice, or two files RA matched **by hash** to the same RA game (RA puts the regions and revisions of a game under one id, and sequels under different ids).
+- **`possible-duplicate`**, only suspected: the same title once the No-Intro tags are removed (`(USA)`, `(Rev 1)`, `[T-En by X]`), when at least one of the files was not matched by hash. It goes to `unsupported.txt` **commented out** (`# ` in front): remove the `# ` to delete it. Measured case: `Super Mario Bros. 2 (Japan)` is The Lost Levels, a different game from the USA one with the same name.
+- Sequels are never duplicates: titles are compared exactly and keep their numbers (`Contra` / `Contra 2` / `Contra III`, `Mega Man X` / `X2`). The same rule keeps the `wrong-dump` title match from linking a sequel to the original.
+
+The copy that stays is, in order: the best category (`ok`, `no-achievements`, `wrong-dump`, `unsupported`); a final release over a beta, prototype or demo; the region earliest in `--prefer-regions` (default `USA,World,Europe,Brazil,Japan`; an English translation `[T-En…]` or `(En)` counts as the first); the highest revision; then the file name. The CSV says which file stays (`duplicate_of`) and why (`reason`).
+
+### Hash rules
+
+Ported from rcheevos (`rc_hash.c`): whole-file MD5 for Game Boy / Color / Advance, Mega Drive, Master System and Game Gear; NES/FDS without the 16-byte header (`.unh` is headerless, so its whole file is hashed); SNES without a 512-byte copier header; N64 converted to big-endian (`.z64`) first; Nintendo DS hashes header + ARM9 + ARM7 + icon/title. In a `.zip` or `.7z`, the first entry with a ROM extension is hashed, which is what RetroArch loads. `.7z` needs the 7-Zip command line (`7z`, `7zz` or `7za` on the PATH, or `C:\Program Files\7-Zip\7z.exe`); SteamOS ships `/usr/bin/7z`. Without it, each `.7z` is reported as `error`. Systems are chosen by the ROM's extension (`.bin` and `.md` by the folder name, so a `README.md` is not taken for a Mega Drive ROM). Other systems (PlayStation, CD-based consoles, arcade) are not supported yet.
