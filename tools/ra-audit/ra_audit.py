@@ -39,18 +39,20 @@ import zipfile
 
 # ---------------------------------------------------------------- systems -------------------
 
-# system -> (RA console id, ROM extensions, folder names that imply it)
+# system -> (RA console id, ROM extensions, folder names that imply it). Folder names are
+# compared lowercased; the No-Intro / RetroArch playlist names count too ("Sega - Mega Drive -
+# Genesis"), since collections are often sorted that way.
 SYSTEMS = {
-    "genesis": (1, {".md", ".gen", ".smd", ".bin"}, {"genesis", "megadrive", "mega drive", "md"}),
-    "n64": (2, {".z64", ".n64", ".v64"}, {"n64", "nintendo 64"}),
-    "snes": (3, {".sfc", ".smc", ".swc", ".fig"}, {"snes", "super nintendo", "sfc"}),
-    "gb": (4, {".gb"}, {"gb", "game boy", "gameboy"}),
-    "gba": (5, {".gba"}, {"gba", "game boy advance"}),
-    "gbc": (6, {".gbc"}, {"gbc", "game boy color"}),
-    "nes": (7, {".nes", ".fds", ".unf", ".unif", ".unh"}, {"nes", "famicom", "fds"}),
-    "sms": (11, {".sms"}, {"sms", "master system", "mastersystem"}),
-    "gamegear": (15, {".gg"}, {"gg", "game gear", "gamegear"}),
-    "nds": (18, {".nds"}, {"nds", "ds", "nintendo ds"}),
+    "genesis": (1, {".md", ".gen", ".smd", ".bin"}, {"genesis", "megadrive", "mega drive", "md", "sega - mega drive - genesis"}),
+    "n64": (2, {".z64", ".n64", ".v64"}, {"n64", "nintendo 64", "nintendo - nintendo 64"}),
+    "snes": (3, {".sfc", ".smc", ".swc", ".fig"}, {"snes", "super nintendo", "sfc", "nintendo - super nintendo entertainment system"}),
+    "gb": (4, {".gb"}, {"gb", "game boy", "gameboy", "nintendo - game boy"}),
+    "gba": (5, {".gba"}, {"gba", "game boy advance", "nintendo - game boy advance"}),
+    "gbc": (6, {".gbc"}, {"gbc", "game boy color", "nintendo - game boy color"}),
+    "nes": (7, {".nes", ".fds", ".unf", ".unif", ".unh"}, {"nes", "famicom", "fds", "nintendo - nintendo entertainment system", "nintendo - family computer disk system"}),
+    "sms": (11, {".sms"}, {"sms", "master system", "mastersystem", "sega - master system - mark iii"}),
+    "gamegear": (15, {".gg"}, {"gg", "game gear", "gamegear", "sega - game gear"}),
+    "nds": (18, {".nds"}, {"nds", "ds", "nintendo ds", "nintendo - nintendo ds"}),
 }
 ROM_EXTS = set().union(*(exts for _, exts, _ in SYSTEMS.values()))
 # extensions shared by several systems (or by other files: README.md): only the folder decides
@@ -318,15 +320,17 @@ class Client:
 
     # RA answers 429 to bursts: space the calls out and back off when it still happens
     MIN_INTERVAL = 1.0
+    # the media server (static PNGs, no key) is another host: its own, shorter spacing
+    MEDIA_INTERVAL = 0.2
     RETRIES = 6
 
     def __init__(self, user: str, key: str, opener=None, sleep=time.sleep, clock=time.monotonic):
         self.user, self.key, self.opener = user, key, opener
-        self.sleep, self.clock, self.last = sleep, clock, None
+        self.sleep, self.clock, self.last = sleep, clock, {}
 
     def call(self, endpoint: str, params: dict):
         query = urllib.parse.urlencode({**params, "y": self.key})
-        body = self._get(endpoint, f"{API_URL}{endpoint}?{query}")
+        body = self._get(endpoint, f"{API_URL}{endpoint}?{query}", "api", self.MIN_INTERVAL)
         try:
             return json.loads(body)
         except ValueError:
@@ -336,19 +340,19 @@ class Client:
         """A PNG from RA's media server (no key). Only /Images/<n>.png paths are fetched."""
         if not MEDIA_PATH.fullmatch(path or ""):
             raise RAError(f"unexpected image path: {path!r}")
-        body = self._get(path, MEDIA_URL + path)
+        body = self._get(path, MEDIA_URL + path, "media", self.MEDIA_INTERVAL)
         if not body.startswith(PNG_MAGIC):
             raise RAError(f"{path}: not a PNG")
         return body
 
-    def _get(self, name: str, url: str) -> bytes:
-        """Spaced out, with back-off on 429. `name` goes in errors, never the URL (it has the key)."""
+    def _get(self, name: str, url: str, host: str, interval: float) -> bytes:
+        """Spaced out per host, with back-off on 429. `name` goes in errors, never the URL (it has the key)."""
         for attempt in range(self.RETRIES):
-            if self.last is not None:
-                wait = self.MIN_INTERVAL - (self.clock() - self.last)
+            if host in self.last:
+                wait = interval - (self.clock() - self.last[host])
                 if wait > 0:
                     self.sleep(wait)
-            self.last = self.clock()
+            self.last[host] = self.clock()
             try:
                 return self._fetch(name, url)
             except urllib.error.HTTPError as exc:
