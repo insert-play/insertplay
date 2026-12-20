@@ -488,6 +488,13 @@ function raAudit(cfg, rest) {
   const dir = dirs[0];
   label ??= dir.match(/^\/run\/media\/[^/]+\/([^/]+)/)?.[1] ?? dir.split("/").filter(Boolean).pop();
   const out = join(RA_OUT, label);
+  // one folder per card: "retroarch" and "Retroarch" are the same folder on Windows, and
+  // ra-audit-delete / ra-thumbnails act on the root saved here (#126 review)
+  const saved = existsSync(join(out, "hashes.json")) ? JSON.parse(readFileSync(join(out, "hashes.json"), "utf8")).root : undefined;
+  if (saved && saved !== dir) {
+    console.error(`${out} holds the audit of another folder (${saved}); pass --label <a new name> for ${dir}`);
+    return 1;
+  }
   mkdirSync(out, { recursive: true });
   if (!sendRaTool(cfg)) return 1;
   console.log(`hashing ${dir} on ${cfg.name}...`);
@@ -542,6 +549,7 @@ async function raThumbnails(cfg, rest) {
   const { root } = JSON.parse(readFileSync(join(out, "hashes.json"), "utf8"));
   const retroarch = root.replace(/\/roms\/?$/, "");
   const thumbs = `${retroarch}/thumbnails`;
+  console.log(`card: ${retroarch} (from ${join(out, "hashes.json")})`);
   // read-only: the folders RetroArch uses must be the default ones next to retroarch.cfg
   const cfgDirs = ssh(cfg, `grep -E '^(thumbnails_directory|playlist_directory) ' ${shq(`${retroarch}/retroarch.cfg`)}`, { capture: true });
   const dirs = Object.fromEntries([...cfgDirs.out.matchAll(/^(\w+) = "(.*)"$/gm)].map((m) => [m[1], m[2]]));

@@ -636,3 +636,70 @@ def test_media_accepts_only_image_paths_and_png():
             client.media(bad)
     with pytest.raises(ra_audit.RAError):
         ra_audit.Client("u", "KEY", lambda r: b"<html>", sleep=lambda s: None).media("/Images/1.png")
+
+
+# ---- thumbnails: review of #126 ------------------------------------------------------------
+
+
+def _item(f, label, db=f"{GBA}.lpl"):
+    return (f"{GBA}.lpl", {"path": f"{ROOT}/GBA/{f}.zip#{f}.gba", "label": label, "db_name": db}, ROOT)
+
+
+def _dup_setup():
+    hashes = _hashes(("GBA/v10.zip", "gba", "v10.gba", "a" * 32), ("GBA/v11.zip", "gba", "v11.gba", "b" * 32), ("GBA/eu.zip", "gba", "eu.gba", "d" * 32), ("GBA/other.zip", "gba", "other.gba", "e" * 32))
+    games = {5: [
+        {"ID": 10, "Title": "Tetris", "NumAchievements": 5, "Hashes": ["a" * 32, "d" * 32]},
+        {"ID": 20, "Title": "Tetris DX", "NumAchievements": 5, "Hashes": ["e" * 32]},
+    ]}
+    img = {"ImageBoxArt": "/Images/000100.png", "ImageIngame": "/Images/000101.png", "ImageTitle": "/Images/000102.png"}
+    return hashes, ThumbApi(games, {10: img, 20: {**img, "ImageBoxArt": "/Images/000200.png"}})
+
+
+def test_same_label_wrong_dump_is_a_conflict_not_its_image():
+    hashes, api = _dup_setup()
+    playlists = [_item("v10", "Tetris (World)"), _item("v11", "Tetris (World)")]  # v1.1 is a wrong dump
+    rows, files = ra_audit.plan_thumbnails(playlists, hashes, set(), api, ra_audit.THUMB_KINDS[:1])
+    assert [r["result"] for r in rows] == ["name-conflict", "not-recognised"]
+    assert files == {}
+
+
+def test_same_label_same_game_writes_once_and_different_games_conflict():
+    hashes, api = _dup_setup()
+    rows, files = ra_audit.plan_thumbnails([_item("v10", "Tetris (World)"), _item("eu", "Tetris (World)")], hashes, set(), api, ra_audit.THUMB_KINDS[:1])
+    assert [r["result"] for r in rows] == ["created", "same-file"]
+    assert list(files) == [f"{BOX}/Tetris (World).png"]
+    rows, files = ra_audit.plan_thumbnails([_item("v10", "Tetris (World)"), _item("other", "Tetris (World)")], hashes, set(), api, ra_audit.THUMB_KINDS[:1])
+    assert [r["result"] for r in rows] == ["name-conflict", "name-conflict"] and files == {}
+
+
+def test_new_file_never_shadows_what_an_entry_shows_today():
+    hashes, api = _dup_setup()
+    # v11's ROM is "Tetris (USA).gba" and RetroArch shows it "Tetris Classic.png" today (its
+    # short label). It tries its file name first, so a new "Tetris (USA).png" written for
+    # another game labelled "Tetris (USA)" would take over its picture.
+    hashes["entries"][1]["inner"] = "Tetris (USA).gba"
+    keep = (f"{GBA}.lpl", {"path": f"{ROOT}/GBA/v11.zip#Tetris (USA).gba", "label": "Tetris Classic (USA)", "db_name": f"{GBA}.lpl"}, ROOT)
+    other = _item("other", "Tetris (USA)")
+    existing = {f"{BOX}/Tetris Classic.png"}
+    rows, files = ra_audit.plan_thumbnails([keep, other], hashes, existing, api, ra_audit.THUMB_KINDS[:1])
+    assert [r["result"] for r in rows] == ["kept", "name-conflict"] and files == {}
+    # without that entry, the same game gets its file
+    rows, files = ra_audit.plan_thumbnails([other], hashes, existing, api, ra_audit.THUMB_KINDS[:1])
+    assert [r["result"] for r in rows] == ["created"] and list(files) == [f"{BOX}/Tetris (USA).png"]
+
+
+def test_history_and_favorites_playlists_are_skipped(tmp_path):
+    for name in ("content_history.lpl", "content_favorites.lpl", f"{GBA}.lpl"):
+        (tmp_path / name).write_text(json.dumps({"items": [{"path": "/r/a.gba", "label": name}]}))
+    assert [p for p, _, _ in ra_audit.read_playlists(str(tmp_path))] == [f"{GBA}.lpl"]
+
+
+def test_db_name_with_a_path_is_never_followed(tmp_path):
+    hashes, api = _dup_setup()
+    for db in ("../../x.lpl", "a/b.lpl", "..\\x.lpl", "..lpl", ".lpl"):
+        assert ra_audit.thumbnail_system({"db_name": db}, "p.lpl") == "", db
+    rows, files = ra_audit.plan_thumbnails([_item("v10", "Tetris (World)", db="../../x.lpl")], hashes, set(), api, ra_audit.THUMB_KINDS[:1])
+    assert rows[0]["result"] == "invalid" and files == {}
+    with pytest.raises(ValueError):
+        ra_audit.write_thumbnails({"../../x/Named_Boxarts/a.png": PNG}, str(tmp_path / "thumbs"))
+    assert not (tmp_path / "x").exists()

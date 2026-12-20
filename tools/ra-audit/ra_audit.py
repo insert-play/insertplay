@@ -809,6 +809,11 @@ RA_NO_IMAGE = {"/Images/000001.png", "/Images/000002.png"}
 THUMB_SCRUB = re.compile(r'[&*/:`"<>?\\|]')
 ARCHIVE_DELIM = re.compile(r"\.(zip|7z|apk)#", re.IGNORECASE)
 CREATED, REPLACED, KEPT, NO_IMAGE, NOT_RECOGNISED, NOT_HASHED = "created", "replaced", "kept", "ra-no-image", "not-recognised", "not-hashed"
+SAME_FILE, NAME_CONFLICT, INVALID = "same-file", "name-conflict", "invalid"
+THUMB_RESULTS = [CREATED, REPLACED, KEPT, SAME_FILE, NO_IMAGE, NOT_RECOGNISED, NOT_HASHED, NAME_CONFLICT, INVALID]
+# history and favorites: RetroArch takes their thumbnail folder from the content's own folder,
+# not from the playlist name, so they are left out
+BUILTIN_PLAYLIST = re.compile(r"^content_.*\.lpl$")
 THUMB_FIELDS = ["playlist", "label", "system", "kind", "result", "ra_id", "ra_game", "target", "note"]
 
 
@@ -841,19 +846,21 @@ def thumbnail_names(item: dict):
 
 
 def thumbnail_system(item: dict, playlist_file: str) -> str:
-    """The folder under thumbnails/: the entry's db_name, else the playlist's, without .lpl."""
+    """The folder under thumbnails/: the entry's db_name, else the playlist's, without .lpl.
+    "" when it is not a plain folder name (a db_name with a path in it is never followed)."""
     db = str(item.get("db_name") or "") or playlist_file
     if db.startswith("MAME"):
         return "MAME"
     db = db.split("|", 1)[0]
-    return db[: -len(".lpl")] if db.lower().endswith(".lpl") else db
+    db = db[: -len(".lpl")] if db.lower().endswith(".lpl") else db
+    return "" if "/" in db or "\\" in db or db.strip(". ") == "" else db
 
 
 def read_playlists(folder: str):
     """[(playlist file, item, base_content_directory)] of every .lpl (JSON format) in folder."""
     out = []
     for name in sorted(os.listdir(folder)):
-        if not name.endswith(".lpl"):
+        if not name.endswith(".lpl") or BUILTIN_PLAYLIST.match(name):
             continue
         try:
             with open(os.path.join(folder, name), encoding="utf-8") as f:
@@ -899,10 +906,19 @@ def _existing_from_list(path: str):
 
 def plan_thumbnails(playlists, hashes: dict, existing, api: CachedApi, kinds, replace: bool = False):
     """(rows, files): one report row per playlist item and kind, and {relative path: PNG bytes}
-    to write. Only games RA recognises by hash get an image; a title match never does."""
+    to write. Only games RA recognises by hash get an image; a title match never does.
+
+    A new file is only written where no other entry would show it: every entry claims the
+    names RetroArch would try for it (up to the one it shows today), and a name claimed by
+    another dump or game is a `name-conflict`, left alone."""
     by_file = {e["file"]: e for e in hashes.get("entries", [])}
     root = str(hashes.get("root") or "")
-    indexes, rows, files = {}, [], {}
+    indexes, rows, files, claims, pending = {}, [], {}, {}, []
+
+    def claim(stems, who):
+        for stem in stems:
+            claims.setdefault(stem, set()).add(who)
+
     for playlist, item, base in playlists:
         system = thumbnail_system(item, playlist)
         names, write_name = thumbnail_names(item)
@@ -912,15 +928,23 @@ def plan_thumbnails(playlists, hashes: dict, existing, api: CachedApi, kinds, re
         for kind, field, folder in kinds:
             row = {"playlist": playlist, "label": item.get("label") or "", "system": system, "kind": kind, "result": "", "ra_id": "", "ra_game": "", "target": "", "note": ""}
             rows.append(row)
-            present = next((f"{system}/{folder}/{n}{ext}" for n in names for ext in THUMB_EXTS if f"{system}/{folder}/{n}{ext}" in existing), "")
+            me = ("row", len(rows))
+            if not system:
+                row.update(result=INVALID, note=f"db_name is not a folder name: {item.get('db_name')!r}")
+                continue
+            stems = [f"{system}/{folder}/{n}" for n in names]
+            present = next((f"{stem}{ext}" for stem in stems for ext in THUMB_EXTS if f"{stem}{ext}" in existing), "")
             if present and not replace:
                 row.update(result=KEPT, target=present)
+                # a new file under a name tried before this one would change what it shows
+                claim(stems[: stems.index(os.path.splitext(present)[0]) + 1], me)
                 continue
-            if entry is None:
-                row.update(result=NOT_HASHED, note="the ROM is not in hashes.json (run ra-audit again?)")
-                continue
-            if entry.get("error") or not entry.get("md5"):
-                row.update(result=NOT_RECOGNISED, note=entry.get("error") or "no hash")
+            if entry is None or entry.get("error") or not entry.get("md5"):
+                claim(stems, me)
+                if entry is None:
+                    row.update(result=NOT_HASHED, note="the ROM is not in hashes.json (run ra-audit again?)")
+                else:
+                    row.update(result=NOT_RECOGNISED, note=entry.get("error") or "no hash")
                 continue
             if game is None and not game_note:
                 console_id = SYSTEMS[entry["system"]][0]
@@ -932,17 +956,28 @@ def plan_thumbnails(playlists, hashes: dict, existing, api: CachedApi, kinds, re
                 else:
                     game_note = "RA does not know this dump (wrong-dump or unsupported)"
             if game is None:
+                claim(stems, me)
                 row.update(result=NOT_RECOGNISED, note=game_note)
                 continue
             row.update(ra_id=str(game.get("ID") or ""), ra_game=str(game.get("Title") or ""))
+            claim(stems, ("game", row["ra_id"]))
             image = str(game.get(field) or "")
             if not image or image in RA_NO_IMAGE:
                 row.update(result=NO_IMAGE, target=present)
                 continue
             # a replacement goes where RetroArch looks first; .png wins over another extension
-            target = (os.path.splitext(present)[0] + ".png") if present else f"{system}/{folder}/{write_name}.png"
+            stem = os.path.splitext(present)[0] if present else f"{system}/{folder}/{write_name}"
+            pending.append((row, stem, image, bool(present)))
+
+    for row, stem, image, replacing in pending:
+        target = stem + ".png"
+        if len(claims[stem]) > 1:
+            row.update(result=NAME_CONFLICT, note="another playlist entry (another dump or game) would show this file too: left alone")
+        elif target in files:
+            row.update(result=SAME_FILE, target=target, note="another entry of the same RA game writes this file")
+        else:
             files[target] = api.image(image)
-            row.update(result=REPLACED if present else CREATED, target=target)
+            row.update(result=REPLACED if replacing else CREATED, target=target)
     return rows, files
 
 
@@ -962,6 +997,8 @@ def write_thumbnails(files: dict, folder: str = "", tar_path: str = "") -> None:
         return
     for rel, data in sorted(files.items()):
         path = os.path.join(folder, *rel.split("/"))
+        if not _inside(folder, path):
+            raise ValueError(f"thumbnail path outside the folder: {rel}")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path + ".tmp", "wb") as f:
             f.write(data)
@@ -997,7 +1034,7 @@ def cmd_thumbnails(args) -> int:
         w = csv.DictWriter(f, fieldnames=THUMB_FIELDS)
         w.writeheader()
         w.writerows(rows)
-    results = [CREATED, REPLACED, KEPT, NO_IMAGE, NOT_RECOGNISED, NOT_HASHED]
+    results = THUMB_RESULTS
     for kind, _, folder in kinds:
         counts = {r: sum(1 for row in rows if row["kind"] == kind and row["result"] == r) for r in results}
         print(f"{folder}: " + ", ".join(f"{r} {n}" for r, n in counts.items() if n))

@@ -134,9 +134,12 @@ It uses the `hashes.json` of the last `ra-audit` of that card (run `ra-audit` ag
 
 - **Only games RA recognises by hash** (`ok` and `no-achievements`). A `wrong-dump` never gets an image: its link to RA is by title and can point to another game (Super Mario Bros. 2 Japan vs USA).
 - **Only what's missing**, unless `--replace`. A thumbnail counts as existing under any name RetroArch would show for the entry, so an existing picture is never shadowed.
+- **One file, one game.** RetroArch shows a file for every entry whose names match it. When two entries would share a file name and are different dumps or games (e.g. a recognised `Tetris (World)` and a wrong-dump one), nothing is written there (`name-conflict`); entries of the same RA game share one file (`same-file`).
+- History and favorites playlists (`content_*.lpl`) are left out: RetroArch takes their thumbnail folder from the content's folder. A `db_name` that is not a plain folder name is reported as `invalid` and never followed.
 - **Names follow RetroArch** (`gfx/gfx_thumbnail_path.c`): folder = the entry's `db_name` without `.lpl`; file = the label with `&*/:`` ` ``"<>?\|` replaced by `_`, plus `.png`. RetroArch tries the content file name, then the label, then the label up to ` (`. `--replace` writes over the one it actually shows.
 - RA's box art is smaller than libretro's (about 230×320): a little soft on a large TV. Games without an image on RA (RA's generic `/Images/000002.png`) are listed as `ra-no-image`.
-- Report: `out/ra-audit/<label>/thumbnails.csv`, one row per entry and kind: `created`, `replaced`, `kept`, `ra-no-image`, `not-recognised` (RA doesn't know the dump) or `not-hashed` (the ROM is not in `hashes.json`).
+- Report: `out/ra-audit/<label>/thumbnails.csv`, one row per entry and kind: `created`, `replaced`, `kept`, `same-file`, `ra-no-image`, `not-recognised` (RA doesn't know the dump), `not-hashed` (the ROM is not in `hashes.json`), `name-conflict` or `invalid`.
+- The card is the one in that label's `hashes.json` (printed as `card:`). `ra-audit` refuses to reuse a label folder for another card: `retroarch` and `Retroarch` are the same folder on Windows, so give the second one its own `--label`.
 - Cost: one `API_GetGame` call per game that needs an image (1 s apart, cached 7 days in `out/ra-audit/cache/`) plus its images (cached in `cache/media/`). Measured on the 8 GB card (1,030 entries): 73 without box art and 75 without a screenshot; RA recognised 42 and 46 of them by hash, 88 PNGs, 6.5 MB.
 
 Without `deck.mjs`, on a local RetroArch:
