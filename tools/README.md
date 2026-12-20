@@ -63,7 +63,7 @@ Exercised end to end: `mount`, `status` and `unmount` on a btrfs SSD (read-only)
 
 RetroAchievements (RA) identifies a game by a hash of the ROM file, not by its name: a ROM whose dump RA does not know gets no achievements, even if the game has them. This tool lists, for a ROM folder, which ROMs RA recognises and which don't, and can then remove the ones you don't want. It is meant to be run again whenever the ROM collection changes.
 
-Standard library only; the hashing step also runs on SteamOS's `python3`. It does not touch the plugin.
+Standard library only (plus the `7z` command for `.7z` files); the hashing step also runs on SteamOS's `python3`. It does not touch the plugin.
 
 ### Setup
 
@@ -123,4 +123,4 @@ The copy that stays is, in order: the best category (`ok`, `no-achievements`, `w
 
 ### Hash rules
 
-Ported from rcheevos (`rc_hash.c`): whole-file MD5 for Game Boy / Color / Advance, Mega Drive, Master System and Game Gear; NES/FDS without the 16-byte header; SNES without a 512-byte copier header; N64 converted to big-endian (`.z64`) first; Nintendo DS hashes header + ARM9 + ARM7 + icon/title. In a `.zip`, the first entry with a ROM extension is hashed, which is what RetroArch loads. Systems are chosen by the ROM's extension (`.bin` by the folder name). Other systems (PlayStation, CD-based consoles, arcade) are not supported yet.
+Ported from rcheevos (`rc_hash.c`): whole-file MD5 for Game Boy / Color / Advance, Mega Drive, Master System and Game Gear; NES/FDS without the 16-byte header; SNES without a 512-byte copier header; N64 converted to big-endian (`.z64`) first; Nintendo DS hashes header + ARM9 + ARM7 + icon/title. In a `.zip` or `.7z`, the first entry with a ROM extension is hashed, which is what RetroArch loads. `.7z` needs the 7-Zip command line (`7z`, `7zz` or `7za` on the PATH, or `C:\Program Files\7-Zip\7z.exe`); SteamOS ships `/usr/bin/7z`. Without it, each `.7z` is reported as `error`. Systems are chosen by the ROM's extension (`.bin` by the folder name). Other systems (PlayStation, CD-based consoles, arcade) are not supported yet.

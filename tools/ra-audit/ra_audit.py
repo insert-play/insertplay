@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import ssl
+import subprocess
 import sys
 import tempfile
 import time
@@ -152,6 +153,50 @@ def _rom_in_zip(zf: zipfile.ZipFile):
     return None
 
 
+ARCHIVES = {".zip", ".7z"}
+SEVEN_ZIP_WINDOWS = [r"C:\Program Files\7-Zip\7z.exe", r"C:\Program Files (x86)\7-Zip\7z.exe"]
+
+
+def seven_zip() -> str:
+    """The 7-Zip command line (7z, 7za or 7zz; SteamOS ships /usr/bin/7z). "" if missing."""
+    for name in ("7z", "7zz", "7za"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return next((p for p in SEVEN_ZIP_WINDOWS if os.path.isfile(p)), "")
+
+
+def parse_7z_listing(text: str):
+    """File paths, in archive order, from `7z l -slt` (directories left out)."""
+    files = []
+    body = text.split("\n----------\n", 1)[-1] if "\n----------\n" in text else ""
+    for block in re.split(r"\r?\n\s*\r?\n", body):
+        fields = dict(line.split(" = ", 1) for line in block.splitlines() if " = " in line)
+        path = fields.get("Path")
+        if path and fields.get("Folder", "-") != "+" and "D" not in fields.get("Attributes", "").split(" ")[0]:
+            files.append(path)
+    return files
+
+
+def _read_7z(path: str):
+    """(entry, bytes) of the first ROM inside a .7z, as RetroArch loads it; (None, None) if none."""
+    exe = seven_zip()
+    if not exe:
+        raise RuntimeError("7-Zip (7z) is not installed: needed for .7z files")
+    listing = subprocess.run([exe, "l", "-slt", "-sccUTF-8", "--", path], capture_output=True)
+    if listing.returncode != 0:
+        raise RuntimeError(f"7z could not list the archive (exit {listing.returncode})")
+    names = parse_7z_listing(listing.stdout.decode("utf-8", "replace").replace("\r\n", "\n"))
+    entry = next((n for n in names if os.path.splitext(n)[1].lower() in ROM_EXTS), None)
+    if entry is None:
+        return None, None
+    # -spd: the name is literal, not a wildcard ('[' and '*' happen in ROM names)
+    out = subprocess.run([exe, "e", "-so", "-spd", "-sccUTF-8", "--", path, entry], capture_output=True)
+    if out.returncode != 0:
+        raise RuntimeError(f"7z could not extract {entry} (exit {out.returncode})")
+    return entry.replace("\\", "/"), out.stdout
+
+
 def hash_file(path: str, rel: str) -> dict:
     parts = rel.replace("\\", "/").split("/")[:-1]
     ext = os.path.splitext(path)[1].lower()
@@ -166,6 +211,13 @@ def hash_file(path: str, rel: str) -> dict:
                 entry["inner"] = info.filename
                 ext = os.path.splitext(info.filename)[1].lower()
                 data = zf.read(info)
+        elif ext == ".7z":
+            inner, data = _read_7z(path)
+            if inner is None:
+                entry["error"] = "no ROM inside the 7z"
+                return entry
+            entry["inner"] = inner
+            ext = os.path.splitext(inner)[1].lower()
         else:
             with open(path, "rb") as f:
                 data = f.read()
@@ -180,13 +232,13 @@ def hash_file(path: str, rel: str) -> dict:
 
 
 def scan(root: str):
-    """ROMs (and .zip) under root, as paths relative to it, sorted."""
+    """ROMs (and .zip/.7z) under root, as paths relative to it, sorted."""
     found = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames.sort()
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
-            if ext == ".zip" or ext in ROM_EXTS:
+            if ext in ARCHIVES or ext in ROM_EXTS:
                 full = os.path.join(dirpath, name)
                 found.append(os.path.relpath(full, root).replace(os.sep, "/"))
     return found

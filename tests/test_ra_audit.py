@@ -339,3 +339,65 @@ def test_dedupe_ignores_other_systems_and_errors():
     before = _cats(rows)
     ra_audit.dedupe(rows)
     assert _cats(rows) == before
+
+
+# ---- .7z -------------------------------------------------------------------------------------
+
+LISTING = """
+7-Zip 26.02 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-06-25
+
+Listing archive: t.7z
+
+--
+Path = t.7z
+Type = 7z
+Physical Size = 200
+
+----------
+Path = docs
+Size = 0
+Folder = +
+Attributes = D drwxr-xr-x
+
+Path = docs/readme.txt
+Size = 2
+Attributes = A -rw-r--r--
+
+Path = Game [!] (USA).nes
+Size = 21
+Attributes = A -rw-r--r--
+"""
+
+
+def test_parse_7z_listing_skips_folders_and_archive_header():
+    assert ra_audit.parse_7z_listing(LISTING) == ["docs/readme.txt", "Game [!] (USA).nes"]
+
+
+@pytest.mark.skipif(not ra_audit.seven_zip(), reason="7-Zip not installed")
+def test_hash_command_reads_7z(tmp_path):
+    import subprocess
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "readme.txt").write_text("hi")
+    # '[' and '!' in the name: extracted literally, not as a wildcard
+    (src / "Game [!] (USA).nes").write_bytes(b"NES\x1a" + b"\x00" * 12 + PRG)
+    roms = tmp_path / "roms" / "NES"
+    roms.mkdir(parents=True)
+    archive = roms / "Game (USA).7z"
+    subprocess.run([ra_audit.seven_zip(), "a", "-bd", "-y", str(archive), str(src / "readme.txt"), str(src / "Game [!] (USA).nes")], check=True, capture_output=True)
+    subprocess.run([ra_audit.seven_zip(), "a", "-bd", "-y", str(roms / "Empty.7z"), str(src / "readme.txt")], check=True, capture_output=True)
+    out = tmp_path / "h.json"
+    assert ra_audit.main(["hash", str(tmp_path / "roms"), "-o", str(out)]) == 0
+    entries = {e["file"]: e for e in json.loads(out.read_text())["entries"]}
+    assert entries["NES/Game (USA).7z"]["md5"] == md5(PRG)
+    assert entries["NES/Game (USA).7z"]["inner"] == "Game [!] (USA).nes"
+    assert entries["NES/Game (USA).7z"]["system"] == "nes"
+    assert entries["NES/Empty.7z"]["error"] == "no ROM inside the 7z"
+
+
+def test_7z_without_7zip_is_an_error_not_a_crash(tmp_path, monkeypatch):
+    monkeypatch.setattr(ra_audit, "seven_zip", lambda: "")
+    (tmp_path / "x.7z").write_bytes(b"7z")
+    entry = ra_audit.hash_file(str(tmp_path / "x.7z"), "NES/x.7z")
+    assert "7-Zip" in entry["error"] and not entry["md5"]
